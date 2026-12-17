@@ -1,5 +1,6 @@
 param([string]$Model = 'Ciesta.vrm',[string]$Video='',[ValidateRange(960,3840)][int]$Width=1440,
-    [ValidateRange(540,2160)][int]$Height=900,[switch]$WindowCapture,[ValidateRange(0,30)][int]$StressMinutes=0)
+    [ValidateRange(540,2160)][int]$Height=900,[switch]$WindowCapture,[ValidateRange(0,30)][int]$StressMinutes=0,
+    [string]$Package='BuildOutput/Windows')
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path $PSScriptRoot)
 $avatar=(Resolve-Path -LiteralPath $Model).Path
@@ -20,7 +21,7 @@ try {
         $cmdArgs+="-StudioWindowToken=$token"
         if ($StressMinutes) { $cmdArgs+="-StudioStressSeconds=$($StressMinutes*60)" }
     }
-    & .\BuildOutput\Windows\VRMLiveCasting.exe @cmdArgs | Out-Null
+    & (Join-Path $Package 'VRMLiveCasting.exe') @cmdArgs | Out-Null
     $appExitCode = $LASTEXITCODE
 } finally {
     if ($fixture -and !$fixture.HasExited) { Stop-Process -InputObject $fixture }

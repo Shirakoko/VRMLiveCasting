@@ -1,10 +1,19 @@
+param([string]$Destination='BuildOutput/Windows')
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path $PSScriptRoot)
-$dest='BuildOutput/Windows'
+$dest=(Resolve-Path -LiteralPath $Destination).Path
 if (!(Test-Path "$dest/VRMLiveCasting.exe")) { throw 'Shipping archive missing' }
-if (Get-ChildItem -Recurse -File -Filter *.vrm -Path $dest,Tracker/dist/LiveTracker) {
+$sample=Join-Path $dest 'Samples/Ciesta.vrm'
+if (Get-ChildItem -Recurse -Force -File -Filter *.vrm -LiteralPath $dest,Tracker/dist/LiveTracker |
+    Where-Object { $_.FullName -ne $sample }) {
     throw 'Unexpected model in release'
 }
+New-Item -Type Directory -Force "$dest/Samples" | Out-Null
+Copy-Item -LiteralPath Ciesta.vrm -Destination $sample -Force
+if ((Get-FileHash -LiteralPath $sample).Hash -ne (Get-FileHash -LiteralPath Ciesta.vrm).Hash) {
+    throw 'Ciesta sample copy failed verification'
+}
+Copy-Item -LiteralPath Docs/快速上手.txt -Destination $dest -Force
 $notices=New-Item -Type Directory -Force "$dest/Notices"
 $tracker=New-Item -Type Directory -Force "$dest/VRMLiveCasting/Tracker"
 Copy-Item Tracker/dist/LiveTracker $tracker -Recurse -Force

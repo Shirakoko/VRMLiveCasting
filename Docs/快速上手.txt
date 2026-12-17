@@ -1,0 +1,13 @@
+VRMLiveCasting 0.4.0 · Windows x64 便携测试版
+
+1. 完整解压后双击 VRMLiveCasting.exe，不要单独移动 EXE。
+2. 在「角色」点「选择 VRM 模型」，打开 Samples 文件夹中的 Ciesta.vrm，或将模型拖进工作台。
+3. 没有摄像头时，可在「动捕 → 高级选项」选择「模拟动作」。
+4. 使用摄像头时，在「动捕」选择设备并启动。面部追踪就绪后，正对镜头按 F6 校准头部方向。
+5. 要在 OBS 中使用画面，点击「开启 OBS 输出」，再用 OBS 的「窗口采集」选择 VRMLiveCasting - OBS。
+
+本版优化了单眼和双眼眨眼、闭嘴时的稳定性，以及微笑说话时的口型混合。
+如果提示缺少运行库，请运行 Engine\Extras\Redist\en-us\UEPrereqSetup_x64.exe。
+
+示例角色 Ciesta：Kuroneko。请遵守模型内的署名和使用条款，勿修改或再次分发模型。
+第三方许可见「第三方说明.md」和 Notices 文件夹。

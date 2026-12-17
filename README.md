@@ -1,4 +1,4 @@
-# VRMLiveCasting 0.3 · Windows 测试版
+# VRMLiveCasting 0.4 · Windows 测试版
 
 用本地 VRM 模型、摄像头动捕和自定义图层搭建直播画面，再输出到 OBS。基于 UE 5.5.4、VRM4U、MediaPipe Tasks 和 OpenCV。
 
@@ -7,7 +7,7 @@
 ## 快速上手
 
 1. 解压或复制完整的 Windows 发行目录（本地构建为 `BuildOutput/Windows`），双击 `VRMLiveCasting.exe`。不要单独移动 EXE；若提示缺少运行库，可安装 `Engine/Extras/Redist/en-us` 下的 UE 先决条件安装程序。
-2. 在「角色」点「选择 VRM 模型」，或把本地 `.vrm` 拖进工作台。发行包不附带模型；下图使用仓库里的测试模型 `Ciesta.vrm`（作者 Kuroneko），模型内的署名和使用条款保持不变。
+2. 在「角色」点「选择 VRM 模型」，打开随包提供的 `Samples/Ciesta.vrm`，或把自己的 `.vrm` 拖进工作台。示例角色 Ciesta（作者 Kuroneko）经作者授权随包提供，模型内的署名和使用条款保持不变。
 3. 在「动捕」从摄像头 **0** 试起，点「启动摄像头」。正对镜头，让头、肩、肘和手腕入镜；左下角显示「面部 追踪中」后点右下角「校准」（也可按 **F6**）。
 
 没有摄像头也能试播：打开「动捕 → 高级选项 → 模拟动作」。这里也能回放本地视频、开关镜像，以及调整灵敏度、防抖、眨眼阈值和嘴型幅度。程序不会自动开启摄像头或录制原始画面；找不到摄像头时，先检查设备编号、Windows 摄像头权限和其他程序是否占用。
@@ -69,10 +69,10 @@ Setup 下载并校验 VRM4U、动捕权重和静态链接的 libwebp，打包并
 
 ```powershell
 .\Tools\Build.ps1
-.\Tools\Smoke.ps1 -Model .\Ciesta.vrm
+.\Tools\Smoke.ps1 -Model .\BuildOutput\Windows\Samples\Ciesta.vrm
 ```
 
-Build 构建 Editor 和 Shipping，Cook Entry、VRM4U 模板和背景材质，由 Stage 把跟踪进程和第三方说明放入 `BuildOutput/Windows`。UE 安装在其他目录时，用 `-Engine` 指定安装目录下的 `Engine` 子目录。首次着色器编译需要较长时间。只在干净的交付目录上发布；不要把旧版本残留文件、角色或带角色的截图打包。
+Build 构建 Editor 和 Shipping，Cook Entry、VRM4U 模板和背景材质，由 Stage 把跟踪进程、示例模型和说明放入 `BuildOutput/Windows`。UE 安装在其他目录时，用 `-Engine` 指定安装目录下的 `Engine` 子目录。首次着色器编译需要较长时间。只在干净的交付目录上发布；仅允许随附 `Samples/Ciesta.vrm`，不要把其他角色、截图或旧版本残留文件打包。
 
 `M_Chroma.uasset` 已提供；修改背景材质时，可以启用 PythonScriptPlugin 和 EditorScriptingUtilities，通过 UE PythonScript 命令行运行 `Tools/create_backdrop.py` 重新生成。
 
