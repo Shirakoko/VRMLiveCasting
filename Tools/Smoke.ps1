@@ -1,23 +1,42 @@
-param([string]$Model = 'Ciesta.vrm',[string]$Video='')
+param([string]$Model = 'Ciesta.vrm',[string]$Video='',[ValidateRange(960,3840)][int]$Width=1440,
+    [ValidateRange(540,2160)][int]$Height=900,[switch]$WindowCapture,[ValidateRange(0,30)][int]$StressMinutes=0)
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path $PSScriptRoot)
 $avatar=(Resolve-Path -LiteralPath $Model).Path
 $reportDir=Join-Path $env:LOCALAPPDATA 'VRMLiveCasting\Saved'
 $started=Get-Date
-$cmdArgs=@('-unattended','-NoSound','-NoSplash','-RenderOffscreen','-windowed','-ResX=1440','-ResY=900','-StudioTest',"-Avatar=$avatar")
+$cmdArgs=@('-unattended','-NoSound','-NoSplash','-RenderOffscreen','-windowed',"-ResX=$Width","-ResY=$Height",'-StudioTest',"-Avatar=$avatar")
 if ($Video) {
     $clip=(Resolve-Path -LiteralPath $Video).Path
     $cmdArgs+="-TestVideo=$clip"
 }
-& .\BuildOutput\Windows\VRMLiveCasting.exe @cmdArgs | Out-Null
-if ($LASTEXITCODE) { throw 'Shipping test failed' }
-foreach ($name in 'Studio-3','Studio-6','Studio-9','Studio-reload') {
+$fixture=$null
+try {
+    if ($WindowCapture -or $StressMinutes) {
+        $token=[guid]::NewGuid().ToString('N')
+        $fixtureArgs=@('-NoProfile','-STA','-File',('"{0}"' -f (Join-Path $PSScriptRoot 'WindowCaptureFixture.ps1')),'-Token',$token)
+        if ($StressMinutes) { $fixtureArgs+='-Large' }
+        $fixture=Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -ArgumentList $fixtureArgs -WindowStyle Hidden -PassThru
+        $cmdArgs+="-StudioWindowToken=$token"
+        if ($StressMinutes) { $cmdArgs+="-StudioStressSeconds=$($StressMinutes*60)" }
+    }
+    & .\BuildOutput\Windows\VRMLiveCasting.exe @cmdArgs | Out-Null
+    $appExitCode = $LASTEXITCODE
+} finally {
+    if ($fixture -and !$fixture.HasExited) { Stop-Process -InputObject $fixture }
+}
+foreach ($name in 'Studio-3','Studio-6','Studio-9','Studio-reload','Studio-workspace') {
     $file=Get-Item -LiteralPath (Join-Path $reportDir "$name.txt")
     if ($file.LastWriteTime -lt $started) { throw "Outdated report $name" }
     $result=Get-Content -LiteralPath $file.FullName -First 1
     Write-Output $result
-    if ($name -eq 'Studio-reload') {
+    if ($name -eq 'Studio-workspace') {
+        $results=Get-Content -LiteralPath $file.FullName
+        $results | Select-Object -Skip 1 | Write-Output
+        if ($result -ne 'passed=1' -or $results.Count -lt 14) { throw 'Workspace smoke failed' }
+    } elseif ($name -eq 'Studio-reload') {
         if ($result -ne 'preserved=1 reloaded=1') { throw 'Model recovery failed' }
     } elseif ($result -notmatch 'model=1 bindings=[1-9].*output=1') { throw 'Avatar or OBS output failed' }
 }
-Write-Output "Inspect Studio-3.png (forced blink and mouth), Studio-6-UI.png and Studio-9.png in $reportDir"
+if ($appExitCode) { throw "Shipping test failed: $appExitCode" }
+Write-Output "Inspect Studio-3.png, Studio-6-UI.png and Studio-Layers-UI.png in $reportDir"

@@ -31,6 +31,7 @@ void FStudioOptions::Settings(bool Save)
 
 void FTracking::Stop()
 {
+    bError=false;
     if(Running())
     {
         if(FPlatformProcess::IsProcRunning(Process)) FPlatformProcess::TerminateProc(Process);
@@ -55,12 +56,12 @@ void FTracking::Start(const FString& Source, int32 Camera)
     Path=FPaths::ConvertRelativePathToFull(FPaths::ProjectDir()/TEXT("Tracker/dist/LiveTracker/LiveTracker.exe"));
 #endif
     Socket=FUdpSocketBuilder(TEXT("LiveCapture")).AsNonBlocking().BoundToAddress(FIPv4Address::InternalLoopback).BoundToPort(0);
-    if(!Socket){ Status=TEXT("本地通信初始化失败"); return; }
+    if(!Socket){ Status=TEXT("本地通信初始化失败"); bError=true; return; }
     FString Args=FString::Printf(TEXT("--port %d --parent %u --camera %d"),Socket->GetPortNo(),FPlatformProcess::GetCurrentProcessId(),Camera);
     if(Source==TEXT("demo")) Args+=TEXT(" --demo");
     else if(!Source.IsEmpty()) Args+=FString::Printf(TEXT(" --video \"%s\""),*Source);
     Process=FPlatformProcess::CreateProc(*Path,*Args,false,true,true,nullptr,0,nullptr,nullptr);
-    if(!Running()){ Stop(); Status=TEXT("未找到动捕程序"); return; }
+    if(!Running()){ Stop(); Status=TEXT("未找到动捕程序"); bError=true; return; }
     LastPacket=FPlatformTime::Seconds();
     Status=TEXT("正在启动…");
 }
@@ -76,10 +77,10 @@ double FTracking::FFilter::Apply(double Raw,double Dt,float Smooth)
     return Value;
 }
 
-void FTracking::Calibrate()
+bool FTracking::Calibrate()
 {
-    if(FPlatformTime::Seconds()-LastFace<.35){ Neutral=RawHead; Filters.Reset(); }
-    else Status=TEXT("请先正对镜头");
+    if(HasFace()){ Neutral=RawHead; Filters.Reset(); return true; }
+    return false;
 }
 
 void FTracking::Consume(const TSharedPtr<FJsonObject>& P,const FStudioOptions& O,double Now)
@@ -91,6 +92,7 @@ void FTracking::Consume(const TSharedPtr<FJsonObject>& P,const FStudioOptions& O
     {
         if(State==TEXT("init")||State==TEXT("opening")) return;
         Stop();
+        bError=true;
         Status=State==TEXT("camera")?TEXT("摄像头不可用，请检查占用和权限"):
             State==TEXT("lost")?TEXT("设备断开，请重新启动"):
             State==TEXT("video")?TEXT("无法读取视频"):TEXT("动捕模型初始化失败");
@@ -190,7 +192,7 @@ void FTracking::Tick(float Dt,const FStudioOptions& Opt)
         if(Newest) Consume(Newest,Opt,Now);
         if(Running()&&(!FPlatformProcess::IsProcRunning(Process)||Now-LastPacket>15))
         {
-            Stop(); Status=TEXT("动捕无响应，请重试");
+            Stop(); Status=TEXT("动捕无响应，请重试"); bError=true;
         }
     }
     FStudioPose Rest;

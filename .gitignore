@@ -11,6 +11,7 @@
 .vs/
 Tracker/.venv/
 Tracker/*.zip
+Tracker/libwebp-1.6.0-windows-x64/
 Tracker/*.task
 Tracker/build/
 Tracker/dist/

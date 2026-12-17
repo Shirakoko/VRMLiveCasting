@@ -1,4 +1,5 @@
 using UnrealBuildTool;
+using System.IO;
 public class VRMLiveCasting : ModuleRules
 {
     public VRMLiveCasting(ReadOnlyTargetRules target) : base(target)
@@ -9,6 +10,18 @@ public class VRMLiveCasting : ModuleRules
             "Core", "CoreUObject", "Engine", "InputCore", "Slate", "SlateCore", "ApplicationCore",
             "Sockets", "Networking", "Json", "AnimGraphRuntime", "VRM4U", "VRM4ULoader"
         });
-        PublicSystemLibraries.Add("Comdlg32.lib");
+        PublicSystemLibraries.AddRange(new[] { "Comdlg32.lib", "D3D11.lib", "Dwmapi.lib", "RuntimeObject.lib", "WindowsApp.lib", "Shell32.lib", "Gdi32.lib" });
+        PrivateDependencyModuleNames.AddRange(new[] { "ImageWrapper", "ImageCore", "JsonUtilities", "RHI", "RenderCore" });
+        bEnableExceptions = true; // C++/WinRT translates capture HRESULTs to exceptions.
+        string CppWinRT = Path.Combine(target.WindowsPlatform.WindowsSdkDir ?? "", "Include",
+            target.WindowsPlatform.WindowsSdkVersion ?? "", "cppwinrt");
+        if (!Directory.Exists(CppWinRT))
+            throw new BuildException("Install the C++/WinRT headers from the Windows SDK.");
+        PublicSystemIncludePaths.Add(CppWinRT);
+        string WebP = Path.Combine(ModuleDirectory, "../../Tracker/libwebp-1.6.0-windows-x64");
+        if (!File.Exists(Path.Combine(WebP, "lib/libwebp.lib")))
+            throw new BuildException("Run Tools/SetupWebP.ps1 to install the pinned Win64 libwebp dependency.");
+        PublicSystemIncludePaths.Add(Path.Combine(WebP, "include"));
+        PublicAdditionalLibraries.Add(Path.Combine(WebP, "lib/libwebp.lib"));
     }
 }

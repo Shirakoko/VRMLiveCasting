@@ -29,8 +29,12 @@ struct FTracking
     void Start(const FString& Source, int32 Camera);
     void Stop();
     void Tick(float Dt, const FStudioOptions& Opt);
-    void Calibrate();
+    bool Calibrate();
+    bool HasFace() const { return LastFace>0 && FPlatformTime::Seconds()-LastFace<.28; }
+    bool HasBody() const { return LastBody>0 && FPlatformTime::Seconds()-LastBody<.32; }
+    bool HasError() const { return bError; }
 private:
+    bool bError=false;
     struct FFilter
     {
         double Last=0, Value=0, Velocity=0;

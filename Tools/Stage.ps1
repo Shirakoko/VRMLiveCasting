@@ -12,6 +12,8 @@ Copy-Item Docs/使用说明.md,Docs/第三方说明.md $dest -Force
 Copy-Item Plugins/VRM4U/ThirdParty/assimp/LICENSE "$notices/Assimp.txt"
 Copy-Item Plugins/VRM4U/ThirdParty/rapidjson/license.txt "$notices/RapidJSON.txt"
 Copy-Item Docs/VRM4U-LICENSE.txt $notices
+Copy-Item Tracker/libwebp-1.6.0-windows-x64/COPYING "$notices/libwebp-COPYING.txt"
+Copy-Item Tracker/libwebp-1.6.0-windows-x64/PATENTS "$notices/libwebp-PATENTS.txt"
 $pythonRoot = Tracker\.venv\Scripts\python.exe -c 'import sys;print(sys.base_prefix)'
 Copy-Item "$pythonRoot/LICENSE.txt" "$notices/Python.txt"
 $packages=Resolve-Path Tracker/.venv/Lib/site-packages
