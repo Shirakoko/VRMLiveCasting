@@ -73,7 +73,7 @@ TSharedRef<SButton> Button(TAttribute<FText> Text,TFunction<void()> Action,bool 
 }
 
 // Small vector icons keep the controls legible without depending on a system icon font.
-enum class EStudioIcon { Eye, Lock, Delete };
+enum class EStudioIcon { Eye, Lock, Delete, Grip };
 class SStudioIcon : public SLeafWidget
 {
 public:
@@ -82,7 +82,8 @@ public:
         SLATE_ATTRIBUTE(bool, Active)
     SLATE_END_ARGS()
     void Construct(const FArguments& Args){ Kind=Args._Kind; Active=Args._Active; }
-    virtual FVector2D ComputeDesiredSize(float) const override { return FVector2D(22); }
+    virtual FVector2D ComputeDesiredSize(float) const override
+    { return Kind==EStudioIcon::Grip?FVector2D(12,22):FVector2D(22); }
     virtual int32 OnPaint(const FPaintArgs&,const FGeometry& G,const FSlateRect&,
         FSlateWindowElementList& Out,int32 Layer,const FWidgetStyle&,bool Enabled) const override
     {
@@ -111,6 +112,13 @@ public:
             Stroke({{5,7},{6,19},{16,19},{17,7}},Danger);
             Stroke({{9,9},{9,16}},Danger);
             Stroke({{13,9},{13,16}},Danger);
+            break;
+        case EStudioIcon::Grip:
+            for(float Y:{5.f,11.f,17.f})
+            {
+                Stroke({{2,Y},{4,Y}},On?Muted:Muted*.4f,2.4f);
+                Stroke({{8,Y},{10,Y}},On?Muted:Muted*.4f,2.4f);
+            }
             break;
         }
         return Layer;
@@ -211,9 +219,9 @@ public:
                 })
                 [
                     SNew(SVerticalBox)
-                    +SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)[Label(T(TEXT("添加你的虚拟角色")),14,FSlateColor(Ink),true)]
+                    +SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)[Label(T(TEXT("导入角色")),14,FSlateColor(Ink),true)]
                     +SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0,8,0,12)
-                    [Label(T(TEXT("将 .vrm 拖到工作台，或从本机选择")),11,FSlateColor(Muted))]
+                    [Label(T(TEXT("拖入 .vrm 文件")),11,FSlateColor(Muted))]
                     +SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)
                     [Button(T(TEXT("选择 VRM")), [this]{Studio->SelectFile(AStudioMode::EFile::Avatar);},true)]
                 ]
@@ -225,10 +233,10 @@ public:
                     return Studio->bDropActive||Studio->bAdjustBackground||Studio->Busy()?EVisibility::HitTestInvisible:EVisibility::Collapsed;
                 })
                 [Label(TAttribute<FText>::CreateLambda([this]{
-                    if(Studio->bDropActive) return T(TEXT("松开以导入 VRM 或图片"));
+                    if(Studio->bDropActive) return T(TEXT("松开导入"));
                     if(Studio->bSceneLoading) return T(TEXT("正在切换场景…"));
                     if(Studio->bModelLoading) return T(TEXT("正在加载角色…"));
-                    return T(TEXT("图层编辑 · 拖动位置 / 拖角或滚轮缩放"));
+                    return T(TEXT("拖动图层 · 拖角或滚轮缩放"));
                 }),11,FSlateColor(Mint))]
             ]
         ];
@@ -445,23 +453,66 @@ public:
     virtual FReply OnDragDetected(const FGeometry&,const FPointerEvent&) override
     {
         auto* L=Studio->FindLayer(Pending);
-        if(!L||L->bLocked) return FReply::Unhandled();
+        if(!L||L->bLocked||Studio->Busy()||Studio->Look.Layers.Num()<2) return FReply::Unhandled();
         auto Drag=MakeShared<FStudioLayerDrag>();
         Drag->Id=Pending; Drag->Name=L->Name;
         Drag->Initialize();
         return FReply::Handled().BeginDragDrop(Drag);
     }
-    virtual FReply OnDragOver(const FGeometry&,const FDragDropEvent& E) override
-    { return E.GetOperationAs<FStudioLayerDrag>()?FReply::Handled():FReply::Unhandled(); }
-    virtual FReply OnDrop(const FGeometry&,const FDragDropEvent& E) override
+    virtual FReply OnDragOver(const FGeometry& G,const FDragDropEvent& E) override
     {
-        if(auto Drag=E.GetOperationAs<FStudioLayerDrag>())
-        { Studio->MoveLayer(Drag->Id,Studio->Look.Layers.Num()-1-Row); return FReply::Handled(); }
-        return FReply::Unhandled();
+        const auto Drag=E.GetOperationAs<FStudioLayerDrag>();
+        if(!Drag) return FReply::Unhandled();
+        const bool bAbove=IsAbove(G,E);
+        SetDropMarker(DropIndex(Drag->Id,bAbove)==INDEX_NONE?0:bAbove?-1:1);
+        return FReply::Handled();
+    }
+    virtual void OnDragLeave(const FDragDropEvent&) override { SetDropMarker(0); }
+    virtual FReply OnDrop(const FGeometry& G,const FDragDropEvent& E) override
+    {
+        SetDropMarker(0);
+        const auto Drag=E.GetOperationAs<FStudioLayerDrag>();
+        if(!Drag) return FReply::Unhandled();
+        if(const int32 Index=DropIndex(Drag->Id,IsAbove(G,E));Index!=INDEX_NONE) Studio->MoveLayer(Drag->Id,Index);
+        return FReply::Handled();
+    }
+    virtual int32 OnPaint(const FPaintArgs& Args,const FGeometry& G,const FSlateRect& Cull,
+        FSlateWindowElementList& Out,int32 Layer,const FWidgetStyle& Style,bool Enabled) const override
+    {
+        Layer=SCompoundWidget::OnPaint(Args,G,Cull,Out,Layer,Style,Enabled);
+        if(DropMarker)
+        {
+            const FVector2D Size=G.GetLocalSize();
+            const float Y=DropMarker<0?1.5f:float(Size.Y)-1.5f;
+            FSlateDrawElement::MakeLines(Out,++Layer,G.ToPaintGeometry(),TArray<FVector2f>{{1,Y},{float(Size.X)-1,Y}},
+                ESlateDrawEffect::None,Mint,true,2.f);
+        }
+        return Layer;
     }
 private:
+    static bool IsAbove(const FGeometry& G,const FDragDropEvent& E)
+    { return G.AbsoluteToLocal(E.GetScreenSpacePosition()).Y<G.GetLocalSize().Y*.5; }
+    int32 DropIndex(FGuid Id,bool bAbove) const
+    {
+        const auto& Layers=Studio->Look.Layers;
+        const int32 Target=Layers.Num()-1-Row;
+        if(Studio->Busy()||!Layers.IsValidIndex(Target)) return INDEX_NONE;
+        const int32 Source=Layers.IndexOfByPredicate([Id](const auto& L){return L.Id==Id&&!L.bLocked;});
+        if(Source==INDEX_NONE||Source==Target) return INDEX_NONE;
+        // The array runs bottom to top. Compute the gap, then account for removing the source.
+        const int32 Gap=Target+(bAbove?1:0);
+        const int32 Index=Gap-(Source<Gap?1:0);
+        return Index==Source?INDEX_NONE:Index;
+    }
+    void SetDropMarker(int32 Marker)
+    {
+        if(DropMarker==Marker) return;
+        DropMarker=Marker;
+        Invalidate(EInvalidateWidgetReason::Paint);
+    }
     AStudioMode* Studio=nullptr;
     int32 Row=0;
+    int32 DropMarker=0;
     FGuid Pending;
 };
 
@@ -499,7 +550,7 @@ void AStudioMode::ChooseWindow(FGuid Replace)
 {
     if(Busy()) return;
     if(auto Existing=WindowPicker.Pin()) { Existing->BringToFront(); return; }
-    auto Picker=SNew(SWindow).Title(T(TEXT("选择要直播的应用窗口"))).ClientSize(FVector2D(550,420))
+    auto Picker=SNew(SWindow).Title(T(TEXT("选择应用窗口"))).ClientSize(FVector2D(550,420))
         .SupportsMaximize(false).SupportsMinimize(false);
     WindowPicker=Picker;
     Picker->SetOnWindowClosed(FOnWindowClosed::CreateWeakLambda(this,[this](const TSharedRef<SWindow>&){WindowPicker.Reset();}));
@@ -522,11 +573,11 @@ void AStudioMode::ChooseWindow(FGuid Replace)
                     [Icon?StaticCastSharedRef<SWidget>(SNew(SImage).Image_Lambda([Icon]{return Icon.Get();})):Label(T(TEXT("▣")))]
                     +SHorizontalBox::Slot().VAlign(VAlign_Center)[Label(Choice.Label())]]];
     }
-    if(Choices.IsEmpty()) List->AddSlot()[Label(T(TEXT("没有可用窗口。打开目标应用后重试。")))];
+    if(Choices.IsEmpty()) List->AddSlot()[Label(T(TEXT("无可用窗口，请打开目标应用后重试。")))];
     Picker->SetContent(SNew(SBorder).BorderImage(&Card).Padding(14)
         [SNew(SVerticalBox)
         +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,10)
-            [Label(T(TEXT("选择后立即进入直播画面。只捕捉此窗口，不捕捉声音。")),10,FSlateColor(Muted))]
+            [Label(T(TEXT("所选窗口立即上屏，不含声音。")),10,FSlateColor(Muted))]
         +SVerticalBox::Slot()[List]]);
     FSlateApplication::Get().AddWindow(Picker);
 }
@@ -561,9 +612,9 @@ TSharedRef<SWidget> AStudioMode::BuildLayersUI()
             return Look.Layers.IsValidIndex(Index)?&Look.Layers[Index]:nullptr;
         };
         const auto Unlocked=Active([this,Get]{const auto* L=Get(); return L&&!L->bLocked&&!Busy();});
+        const auto CanReorder=Active([this,Unlocked]{return Unlocked.Get()&&Look.Layers.Num()>1;});
         const auto Status=[this,Get]{const auto* L=Get(); return L?LayerStatus(*L):FString();};
-        const auto ShortStatus=[Status]{
-            FString State=Status();
+        const auto ShortStatus=[](FString State){
             int32 Split;
             if(State.FindChar(TEXT('·'),Split)) State=State.Left(Split).TrimEnd();
             if(State.StartsWith(TEXT("等待"))||State.StartsWith(TEXT("加载图片"))) return FString(TEXT("等待中"));
@@ -581,9 +632,18 @@ TSharedRef<SWidget> AStudioMode::BuildLayersUI()
         // The next row shifts up immediately after deletion.
         Delete->SetOnMouseDoubleClick(FPointerEventHandler::CreateLambda(
             [](const FGeometry&,const FPointerEvent&){return FReply::Handled();}));
-        Row(Box,SNew(SStudioLayerOrder).Studio(this).Row(I)
+        // Keep row spacing inside its hit area so drops between rows work too.
+        Box->AddSlot().AutoHeight()
+        [SNew(SStudioLayerOrder).Studio(this).Row(I)
             .Visibility_Lambda([Get]{return Get()?EVisibility::Visible:EVisibility::Collapsed;})
+            [SNew(SBox).Padding(0,2,0,3)
             [SNew(SHorizontalBox)
+                +SHorizontalBox::Slot().AutoWidth().Padding(0,0,3,0)
+                [SNew(SBorder).BorderImage(&ButtonStyle(false).Normal)
+                    .Padding(FMargin(4,0)).VAlign(VAlign_Center).HAlign(HAlign_Center)
+                    .Cursor_Lambda([CanReorder]{return CanReorder.Get()?EMouseCursor::GrabHand:EMouseCursor::Default;})
+                    .ToolTipText(Text([CanReorder]{return CanReorder.Get()?T(TEXT("拖动排序")):FText::GetEmpty();}))
+                    [SNew(SStudioIcon).Kind(EStudioIcon::Grip).Active(CanReorder)]]
                 +SHorizontalBox::Slot().AutoWidth().Padding(0,0,3,0)
                 [IconButton(EStudioIcon::Eye,Active([Get]{const auto* L=Get(); return L&&L->bVisible;}),
                     Text([Get]{const auto* L=Get(); return T(L&&L->bVisible?TEXT("隐藏图层"):TEXT("显示图层"));}),
@@ -594,10 +654,12 @@ TSharedRef<SWidget> AStudioMode::BuildLayersUI()
                     [this,Get]{if(auto* L=Get()) EditLayer(L->Id,[](auto& S){S.bLocked=!S.bLocked;});},Available)]
                 +SHorizontalBox::Slot().Padding(0,0,4,0)
                 [SNew(SBorder).BorderImage(&ButtonStyle(false).Normal).Padding(FMargin(8,3)).VAlign(VAlign_Center)
-                    .ToolTipText(Text([Get]{
-                        if(const auto* L=Get()) return FText::FromString(L->Name+
-                            (L->bLocked?TEXT("\n已锁定"):TEXT("\n双击重命名 · 拖动排序")));
-                        return FText();
+                    .Cursor_Lambda([CanReorder]{return CanReorder.Get()?EMouseCursor::GrabHand:EMouseCursor::Default;})
+                    .ToolTipText(Text([Get,Unlocked,CanReorder]{
+                        const auto* L=Get();
+                        if(!L) return FText::GetEmpty();
+                        if(!Unlocked.Get()) return FText::FromString(L->Name);
+                        return FText::FromString(L->Name+(CanReorder.Get()?TEXT("\n双击重命名 · 拖动排序"):TEXT("\n双击重命名")));
                     }))
                     .OnMouseDoubleClick_Lambda([this,Get,Unlocked](const FGeometry&,const FPointerEvent& E){
                         if(E.GetEffectingButton()!=EKeys::LeftMouseButton||!Unlocked.Get()) return FReply::Unhandled();
@@ -611,17 +673,21 @@ TSharedRef<SWidget> AStudioMode::BuildLayersUI()
                             return true;
                         });
                         return FReply::Handled();
-                    })[Name]]
+                    })
+                    [Name]]
                 +SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
                 [SNew(SBox).Padding(3,0,7,0)
                     .Visibility_Lambda([Status]{return Status().IsEmpty()?EVisibility::Collapsed:EVisibility::Visible;})
-                    .ToolTipText(Text([Status]{return FText::FromString(Status());}))
-                    [Label(Text([ShortStatus]{return FText::FromString(TEXT("● ")+ShortStatus());}),
-                        9,TAttribute<FSlateColor>::CreateLambda([ShortStatus]{
-                        const FString State=ShortStatus();
+                    .ToolTipText(Text([Status,ShortStatus]{
+                        const FString Full=Status();
+                        return Full==ShortStatus(Full)?FText::GetEmpty():FText::FromString(Full);
+                    }))
+                    [Label(Text([Status,ShortStatus]{return FText::FromString(TEXT("● ")+ShortStatus(Status()));}),
+                        9,TAttribute<FSlateColor>::CreateLambda([Status,ShortStatus]{
+                        const FString State=ShortStatus(Status());
                         return FSlateColor(State==TEXT("捕捉中")?Mint:State==TEXT("已隐藏")?Muted:Warn);
                     }))]]
-                +SHorizontalBox::Slot().AutoWidth()[Delete]]);
+                +SHorizontalBox::Slot().AutoWidth()[Delete]]]];
     }
     Row(Box,Button(T(TEXT("纯色底 · 固定最底")),[this]{SelectLayer({}); bAdjustBackground=true;},false,Available,
         Active([this]{return !SelectedLayer.IsValid();})));
@@ -667,7 +733,7 @@ TSharedRef<SWidget> AStudioMode::BuildLayersUI()
         +SHorizontalBox::Slot().AutoWidth().Padding(0,0,8,0)[Label(T(TEXT("来源")),10,FSlateColor(Muted))]
         +SHorizontalBox::Slot()[SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("NoBrush"))
             .Padding(0).Cursor(EMouseCursor::Hand).IsEnabled(Editable)
-            .ToolTipText(Text([Source]{return FText::FromString(Source.Get().ToString()+TEXT("\n点击重新选择来源"));}))
+            .ToolTipText(Text([Source]{return FText::FromString(Source.Get().ToString()+TEXT("\n更换来源"));}))
             .OnMouseButtonDown_Lambda([this](const FGeometry&,const FPointerEvent& E){
                 auto* L=ActiveLayer();
                 if(!L||L->bLocked||E.GetEffectingButton()!=EKeys::LeftMouseButton) return FReply::Unhandled();
@@ -848,14 +914,14 @@ void AStudioMode::ConfirmSceneSwitch(FGuid Id)
     if(!IsDirty()){ SwitchScene(Id); return; }
     bool Continue=false, SaveAs=false;
     auto& Slate=FSlateApplication::Get();
-    auto Window=SNew(SWindow).Title(T(TEXT("未保存的场景调整"))).SizingRule(ESizingRule::Autosized)
+    auto Window=SNew(SWindow).Title(T(TEXT("未保存的修改"))).SizingRule(ESizingRule::Autosized)
         .SupportsMaximize(false).SupportsMinimize(false);
     TWeakPtr<SWindow> Weak=Window;
     auto Close=[Weak]{if(auto Pinned=Weak.Pin()) Pinned->RequestDestroyWindow();};
     Window->SetContent(SNew(SBorder).BorderImage(&Chrome).Padding(16)
     [
         SNew(SVerticalBox)
-        +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,12)[Label(T(TEXT("切换前如何处理当前画面？")),12,FSlateColor(Ink),true)]
+        +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,12)[Label(T(TEXT("切换前保存修改？")),12,FSlateColor(Ink),true)]
         +SVerticalBox::Slot().AutoHeight()
         [
             SNew(SHorizontalBox)
@@ -905,7 +971,7 @@ TSharedRef<SWidget> AStudioMode::BuildUI()
                     SNew(SBorder).Padding(0).BorderImage(FCoreStyle::Get().GetBrush("NoBrush"))
                     .OnMouseDoubleClick_Lambda([Apply,Default](const FGeometry&,const FPointerEvent&){Apply(Default);return FReply::Handled();})
                     [
-                        SNew(SSlider).SliderHandleColor(Mint).ToolTipText(T(TEXT("双击恢复默认值")))
+                        SNew(SSlider).SliderHandleColor(Mint).ToolTipText(T(TEXT("双击恢复默认")))
                         .Value_Lambda([=]{return (*Ptr-Min)/(Max-Min);})
                         .OnValueChanged_Lambda([=](float Unit){Apply(FMath::Lerp(Min,Max,Unit));})
                     ]
@@ -953,7 +1019,7 @@ TSharedRef<SWidget> AStudioMode::BuildUI()
     Row(CapturePanel,SNew(SBox).Visibility_Lambda([this]{return bTrackingDetails?EVisibility::Visible:EVisibility::Collapsed;})[TrackingDetails]);
 
     auto Camera=SNew(SVerticalBox);
-    Row(Camera,Wrapped(Text([this]{return T(bCameraLocked?TEXT("镜头已锁定，点击右上角的锁即可调整。"):
+    Row(Camera,Wrapped(Text([this]{return T(bCameraLocked?TEXT("解锁后可调整镜头"):
         TEXT("左键移动 · 右键转向 · 滚轮缩放 · 双击重置"));})));
     auto PresetsRow=SNew(SHorizontalBox);
     const TCHAR* Presets[]={TEXT("大头"),TEXT("胸像"),TEXT("半身"),TEXT("全身")};
@@ -965,7 +1031,7 @@ TSharedRef<SWidget> AStudioMode::BuildUI()
     Row(Camera,SNew(SHorizontalBox)
         +SHorizontalBox::Slot().VAlign(VAlign_Center)[Label(T(TEXT("光照颜色")),10,FSlateColor(Muted))]
         +SHorizontalBox::Slot().AutoWidth()[SNew(SButton).ButtonStyle(&ButtonStyle(false)).ContentPadding(8)
-            .IsEnabled(Available).ToolTipText(T(TEXT("选择光照颜色")))
+            .IsEnabled(Available)
             .OnClicked_Lambda([this]{CustomColor(true);return FReply::Handled();})
             [SNew(SHorizontalBox)
                 +SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0,0,9,0)
@@ -989,7 +1055,7 @@ TSharedRef<SWidget> AStudioMode::BuildUI()
     })[BuildLayersUI()]];
 
     auto Fold=SNew(SButton).ButtonStyle(&ButtonStyle(false)).ContentPadding(FMargin(8,20))
-        .IsFocusable(false).ToolTipText(Text([this]{return T(bInspector?TEXT("收起工具栏"):TEXT("展开工具栏"));}))
+        .IsFocusable(false)
         .OnClicked_Lambda([this]{
             bInspector=!bInspector;
             bAdjustBackground=bInspector&&ActiveTab==3;
@@ -1009,7 +1075,7 @@ TSharedRef<SWidget> AStudioMode::BuildUI()
     {
         auto Expression=Button(T(ExpressionLabels[I]),[this,I]{Tracker.Expression=Expressions[I];},
                                false,true,Active([this,I]{return Tracker.Expression==Expressions[I];}));
-        Expression->SetToolTipText(FText::Format(T(TEXT("快捷键 F{0}")),FText::AsNumber(I+1)));
+        Expression->SetToolTipText(FText::Format(T(TEXT("F{0}")),FText::AsNumber(I+1)));
         Faces->AddSlot().AutoWidth().Padding(0,0,5,0)
         [Expression];
     }
@@ -1096,7 +1162,6 @@ TSharedRef<SWidget> AStudioMode::BuildUI()
                     ]
                     +SHorizontalBox::Slot().AutoWidth()
                     [SNew(SButton).ButtonStyle(&ButtonStyle(false)).ContentPadding(FMargin(10,7)).IsFocusable(false)
-                        .ToolTipText(Text([this]{return T(bCameraLocked?TEXT("解锁后可调整角色位置和镜头"):TEXT("点击锁定，防止误触"));}))
                         .OnClicked_Lambda([this]{bCameraLocked=!bCameraLocked;return FReply::Handled();})
                         [SNew(SHorizontalBox)
                             +SHorizontalBox::Slot().AutoWidth().Padding(0,0,6,0)
@@ -1127,9 +1192,7 @@ TSharedRef<SWidget> AStudioMode::BuildUI()
                     +SVerticalBox::Slot()
                     [
                         SNew(SBorder).BorderImage(&PreviewWell).Padding(4)
-                        .ToolTipText(Text([this]{return FText::FromString(FString::Printf(
-                            TEXT("1920 × 1080 · %.0f FPS\n%s"),FPS,bAdjustBackground?TEXT("图层编辑"):
-                            bCameraLocked?TEXT("镜头已锁定"):TEXT("左键移动 / 右键转向 / 滚轮缩放 / 双击重置")));}))
+                        .ToolTipText(Text([this]{return FText::FromString(FString::Printf(TEXT("1920 × 1080 · %.0f FPS"),FPS));}))
                         [SNew(SScaleBox).Stretch(EStretch::ScaleToFit)[BuildPreview()]]
                     ]
                     +SVerticalBox::Slot().AutoHeight().Padding(0,6,0,0)
