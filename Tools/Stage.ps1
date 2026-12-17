@@ -8,7 +8,7 @@ if (Get-ChildItem -Recurse -File -Filter *.vrm -Path $dest,Tracker/dist/LiveTrac
 $notices=New-Item -Type Directory -Force "$dest/Notices"
 $tracker=New-Item -Type Directory -Force "$dest/VRMLiveCasting/Tracker"
 Copy-Item Tracker/dist/LiveTracker $tracker -Recurse -Force
-Copy-Item Docs/使用说明.md,Docs/第三方说明.md $dest -Force
+Copy-Item Docs/第三方说明.md $dest -Force
 Copy-Item Plugins/VRM4U/ThirdParty/assimp/LICENSE "$notices/Assimp.txt"
 Copy-Item Plugins/VRM4U/ThirdParty/rapidjson/license.txt "$notices/RapidJSON.txt"
 Copy-Item Docs/VRM4U-LICENSE.txt $notices
