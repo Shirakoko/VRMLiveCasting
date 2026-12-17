@@ -46,6 +46,7 @@ void FTracking::Stop()
     Filters.Reset();
     Target=FStudioPose();
     Neutral=FRotator::ZeroRotator;
+    Blinking[0]=Blinking[1]=false;
 }
 
 void FTracking::Start(const FString& Source, int32 Camera)
@@ -111,6 +112,7 @@ void FTracking::Consume(const TSharedPtr<FJsonObject>& P,const FStudioOptions& O
         FRotator R=(RawHead-Neutral).GetNormalized()*O.Gain;
         Target.Head=FRotator(Filter("p",FMath::Clamp(R.Pitch,-45.,45.)),
             Filter("y",Flip*FMath::Clamp(R.Yaw,-70.,70.)), Filter("r",Flip*FMath::Clamp(R.Roll,-40.,40.)));
+        if(Now-LastFace>=.28) Blinking[0]=Blinking[1]=false;
         LastFace=Now;
         auto W=[&](FString Name)->float{
             if(O.Mirror)
@@ -123,19 +125,30 @@ void FTracking::Consume(const TSharedPtr<FJsonObject>& P,const FStudioOptions& O
             return FMath::Clamp(Value,0.,1.);
         };
         auto& S=Target.Shapes;
-        auto Blink=[&](float V){return FMath::Clamp((V-O.Blink)/.38f,0.f,1.f);};
-        S.Add("blinkLeft",Blink(W("eyeBlinkLeft")));
-        S.Add("blinkRight",Blink(W("eyeBlinkRight")));
-        float Jaw=FMath::Min(1.f,W("jawOpen")*O.Mouth);
-        float Round=W("mouthPucker"), Funnel=W("mouthFunnel");
-        float Wide=(W("mouthStretchLeft")+W("mouthStretchRight"))*.5f;
-        float Norm=FMath::Max(1.f,Round+Funnel+Wide);
-        S.Add("aa",Jaw*FMath::Max(0.f,1-Round-Funnel-Wide));
-        S.Add("ou",Round*FMath::Max(.45f,Jaw)/Norm);
-        S.Add("oh",Funnel*Jaw/Norm);
-        S.Add("ih",Wide*(1-Jaw)/Norm);
-        S.Add("ee",Wide*Jaw/Norm);
-        S.Add("happy",.38f*(W("mouthSmileLeft")+W("mouthSmileRight")));
+        auto Blink=[&](int Eye,float V){
+            // W mirrors the input; keep hysteresis attached to the physical eye.
+            bool& Active=Blinking[O.Mirror?1-Eye:Eye];
+            const float Release=FMath::Max(0.f,O.Blink-.065f);
+            Active=V>(Active?Release:O.Blink);
+            return Active?FMath::SmoothStep(Release,O.Blink+.38f,V):0.f;
+        };
+        S.Add("blinkLeft",Blink(0,W("eyeBlinkLeft")));
+        S.Add("blinkRight",Blink(1,W("eyeBlinkRight")));
+
+        // All vowels share one opening budget, including pursed and stretched lips.
+        constexpr float JawRest=.035f;
+        const float Jaw=FMath::Clamp((W("jawOpen")-JawRest)*O.Mouth/(1.f-JawRest),0.f,1.f);
+        const float Round=W("mouthPucker"), Funnel=W("mouthFunnel");
+        const float Wide=(W("mouthStretchLeft")+W("mouthStretchRight"))*.5f;
+        const float Open=1.f-FMath::Max3(Round,Funnel,Wide);
+        const float Scale=Jaw/(Open*Open+Round*Round+Funnel*Funnel+Wide*Wide);
+        const float E=FMath::SmoothStep(.15f,.65f,Jaw);
+        S.Add("aa",Open*Open*Scale);
+        S.Add("ou",Round*Round*Scale);
+        S.Add("oh",Funnel*Funnel*Scale);
+        S.Add("ih",Wide*Wide*Scale*(1.f-E));
+        S.Add("ee",Wide*Wide*Scale*E);
+        S.Add("happy",.38f*(W("mouthSmileLeft")+W("mouthSmileRight"))*(1.f-.65f*Jaw));
         S.Add("surprised",W("browInnerUp")*(W("eyeWideLeft")+W("eyeWideRight"))*.5f);
         Target.Eyes=FRotator(9*(W("eyeLookUpLeft")+W("eyeLookUpRight")-W("eyeLookDownLeft")-W("eyeLookDownRight")),
             12*(W("eyeLookOutRight")+W("eyeLookInLeft")-W("eyeLookOutLeft")-W("eyeLookInRight")),0);
@@ -211,6 +224,16 @@ void FTracking::Tick(float Dt,const FStudioOptions& Opt)
     for(auto& Pair:Pose.Shapes)
     {
         float Value=Pair.Key==Expression?1.f:(Face?Target.Shapes.FindRef(Pair.Key):0.f);
-        Pair.Value=FMath::FInterpTo(Pair.Value,Value,Dt,Pair.Key==Expression?14:32);
+        if(Pair.Key=="blinkLeft"||Pair.Key=="blinkRight")
+        {
+            const float Speed=Value>Pair.Value?80.f:28.f;
+            Pair.Value=FMath::Lerp(Pair.Value,Value,1.f-FMath::Exp(-Speed*Dt));
+        }
+        else if(Pair.Key=="aa"||Pair.Key=="ou"||Pair.Key=="oh"||Pair.Key=="ih"||Pair.Key=="ee")
+        {
+            // Same response on all vowels preserves the budget during transitions.
+            Pair.Value=FMath::Lerp(Pair.Value,Value,1.f-FMath::Exp(-52.f*Dt));
+        }
+        else Pair.Value=FMath::FInterpTo(Pair.Value,Value,Dt,Pair.Key==Expression?14:32);
     }
 }

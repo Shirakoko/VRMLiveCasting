@@ -34,7 +34,11 @@ struct FTracking
     bool HasBody() const { return LastBody>0 && FPlatformTime::Seconds()-LastBody<.32; }
     bool HasError() const { return bError; }
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FStudioFaceTest;
+#endif
     bool bError=false;
+    bool Blinking[2]={};
     struct FFilter
     {
         double Last=0, Value=0, Velocity=0;
