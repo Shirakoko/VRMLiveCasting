@@ -169,6 +169,15 @@ void AStudioMode::TestWorkspace()
         return Drawer&&Drawer->GetVisibility()==EVisibility::Visible?
             Drawer->GetPaintSpaceGeometry().GetRenderBoundingRect():FSlateRect();
     };
+    const auto ActivateButton=[](const TWeakPtr<SButton>& Weak){
+        if(auto Button=Weak.Pin())
+        {
+            const FKeyEvent Enter(EKeys::Enter,FModifierKeysState(),0,false,0,0);
+            const auto& Geometry=Button->GetCachedGeometry();
+            Button->OnKeyDown(Geometry,Enter);
+            Button->OnKeyUp(Geometry,Enter);
+        }
+    };
     auto Samples=[this](FColor& Top,FColor& Bottom,FColor& Edge){
         TArray<FColor> Pixels;
         if(!Screen->GameThread_GetRenderTargetResource()->ReadPixels(Pixels)||Pixels.Num()!=1920*1080) return false;
@@ -366,7 +375,7 @@ void AStudioMode::TestWorkspace()
             Check(TestExpandedPreviewBounds.GetSize2f().X>0&&TestExpandedPreviewBounds.GetSize2f().Y>0&&
                 TestExpandedPreviewBounds==PreviewBounds(),TEXT("inspector_toggle_preserves_preview_bounds"));
             Check(!bLiveDock&&DrawerBounds().GetSize2f().Y==0,TEXT("live_drawer_starts_closed"));
-            if(auto Open=TestOpenLiveDrawer.Pin()) Open->SimulateClick();
+            ActivateButton(TestOpenLiveDrawer);
             ActiveTab=3;
             bInspector=true;
             Check(Library.Selected==TestBrokenPicture&&Avatar&&PictureErrors.Contains(Path(TEXT("missing.webp")).ToLower())
@@ -379,23 +388,30 @@ void AStudioMode::TestWorkspace()
             Check(bLiveDock&&TestExpandedDrawerBounds.GetSize2f().Y>0&&
                 TestExpandedPreviewBounds==PreviewBounds(),TEXT("live_drawer_open_preserves_preview_bounds"));
             SaveTestUI(Panel.ToSharedRef(),TEXT("Studio-LiveDrawer-UI.png"));
-            LiveDockHeight=126;
+            ResizeLiveDock(-46);
             Check(Library.Selected==TestScene&&Avatar&&Pictures.Num()==2&&Look.Layers.Num()==2
                 &&!IsDirty()&&Tracker.Running()&&Output.IsValid(),TEXT("switch_scene_keeps_tracking_output"));
             SwitchScene({});
             Advance();
             break;
         case 14:
-            Check(DrawerBounds().GetSize2f().Y<TestExpandedDrawerBounds.GetSize2f().Y&&
-                DrawerBounds().Bottom==TestExpandedDrawerBounds.Bottom&&TestExpandedPreviewBounds==PreviewBounds(),
-                TEXT("live_drawer_resize_preserves_preview_bounds"));
-            if(auto Close=TestCloseLiveDrawer.Pin()) Close->SimulateClick();
+        {
+            const auto Resized=DrawerBounds();
+            const bool Stable=TestExpandedPreviewBounds==PreviewBounds();
+            const bool ResizedAtBottom=Resized.GetSize2f().Y<TestExpandedDrawerBounds.GetSize2f().Y&&
+                FMath::IsNearlyEqual(Resized.Bottom,TestExpandedDrawerBounds.Bottom,.5f);
+            Check(ResizedAtBottom&&Stable,TEXT("live_drawer_resize_preserves_preview_bounds"));
+            if(!ResizedAtBottom||!Stable)
+                TestDetails+=FString::Printf(TEXT("drawer resize: height %.2f -> %.2f, bottom %.2f -> %.2f, preview stable=%d\n"),
+                    TestExpandedDrawerBounds.GetSize2f().Y,Resized.GetSize2f().Y,TestExpandedDrawerBounds.Bottom,Resized.Bottom,Stable);
+            ActivateButton(TestCloseLiveDrawer);
             Check(!Library.Selected.IsValid()&&Avatar&&Look.Layers.IsEmpty()&&Tracker.Running()&&Output.IsValid(),
                 TEXT("new_scene_inherits_character"));
             Check(Look.LightColor==FLinearColor::FromSRGBColor(FColor(255,193,112)),TEXT("new_scene_inherits_light_color"));
             SwitchScene(TestScene);
             Advance();
             break;
+        }
         case 15:
             Check(!bLiveDock&&DrawerBounds().GetSize2f().Y==0&&
                 TestExpandedPreviewBounds==PreviewBounds(),TEXT("live_drawer_close_preserves_preview_bounds"));

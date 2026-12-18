@@ -10,6 +10,18 @@ const TCHAR* AudioKindLabel(EStudioAudioKind Kind)
         default: return TEXT("桌面音频");
     }
 }
+FText PlaybackConflictText(const FStudioLive* Live,const FStudioAudioSource& Source,bool bEnabled)
+{
+    if(!Live||!bEnabled||Source.Kind==EStudioAudioKind::Input) return FText::GetEmpty();
+    TArray<FString> Names;
+    for(const auto& S:Live->Sources())
+    {
+        if(S.Id==Source.Id||!S.bEnabled||S.Kind==EStudioAudioKind::Input||S.Kind==Source.Kind) continue;
+        Names.Add(FString::Printf(TEXT("「%s」"),*(S.Name.IsEmpty()?FString(AudioKindLabel(S.Kind)):S.Name)));
+    }
+    return Names.IsEmpty()?FText::GetEmpty():
+        FText::FromString(TEXT("启用后将关闭")+FString::Join(Names,TEXT("、"))+TEXT("，避免同一段声音采集两次。"));
+}
 TSharedRef<SButton> DockButton(const TCHAR* Title,TFunction<void()> Action,TAttribute<bool> Enabled=true)
 {
     return SNew(SButton).ButtonStyle(&ButtonStyle(false))
@@ -164,7 +176,7 @@ void AStudioMode::RefreshAudioRows()
 
 TSharedRef<SWidget> AStudioMode::BuildLiveDockHandle()
 {
-    auto Open=DockButton(TEXT("▴ 直播工作台"),[this]{bLiveDock=true;});
+    auto Open=Button(T(TEXT("直播工作台")),[this]{bLiveDock=true;});
     Open->SetToolTipText(LiveText([this]{
         const auto Status=Live?Live->Status():FStudioLiveStatus();
         const FString& Error=Status.Error.IsEmpty()?LiveMessage:Status.Error;
@@ -181,6 +193,18 @@ TSharedRef<SWidget> AStudioMode::BuildLiveDockHandle()
             [Label(LiveText([this]{return T(Live&&Live->Status().State==EStudioLiveState::Stopping?
                 TEXT("正在停止…"):TEXT("停止推流"));}),10)]]
         +SHorizontalBox::Slot().AutoWidth()[Open];
+}
+
+float AStudioMode::LiveDockHeightLimit() const
+{
+    const float Height=Panel?float(Panel->GetCachedGeometry().GetLocalSize().Y):0.f;
+    return Height>0?FMath::Clamp(Height*.34f,120.f,390.f):390.f;
+}
+
+void AStudioMode::ResizeLiveDock(float Delta)
+{
+    const float Limit=LiveDockHeightLimit();
+    LiveDockHeight=FMath::Clamp(FMath::Min(LiveDockHeight,Limit)+Delta,118.f,Limit);
 }
 
 TSharedRef<SWidget> AStudioMode::BuildLiveDock()
@@ -200,16 +224,20 @@ TSharedRef<SWidget> AStudioMode::BuildLiveDock()
                 .ButtonContent()[Label(T(TEXT("＋")),11)]
                 .OnGetMenuContent_Lambda([this]{
                     auto Menu=SNew(SVerticalBox);
-                    for(auto Kind:{EStudioAudioKind::Input,EStudioAudioKind::Application,EStudioAudioKind::Desktop})
-                    {
-                        const bool bSupported=Kind!=EStudioAudioKind::Application||FStudioLive::SupportsApplications();
-                        auto Item=DockButton(AudioKindLabel(Kind),[this,Kind]{
-                            FSlateApplication::Get().DismissAllMenus();
-                            OpenAudioSource(uint8(Kind));
-                        },bSupported);
-                        if(!bSupported) Item->SetToolTipText(T(TEXT("应用程序音频采集需要 Windows 11。")));
-                        Menu->AddSlot().AutoHeight().Padding(3)[Item];
-                    }
+                    auto Open=[this](EStudioAudioKind Kind){
+                        FSlateApplication::Get().DismissAllMenus();
+                        OpenAudioSource(uint8(Kind));
+                    };
+                    Menu->AddSlot().AutoHeight().Padding(3)
+                        [DockButton(AudioKindLabel(EStudioAudioKind::Input),[Open]{Open(EStudioAudioKind::Input);})];
+                    auto Playback=DockButton(TEXT("应用程序或桌面音频"),[this,Open]{
+                        auto Kind=FStudioLive::SupportsApplications()?EStudioAudioKind::Application:EStudioAudioKind::Desktop;
+                        if(Live) for(const auto& S:Live->Sources())
+                            if(S.bEnabled&&S.Kind!=EStudioAudioKind::Input){ Kind=S.Kind; break; }
+                        Open(Kind);
+                    });
+                    Playback->SetToolTipText(T(TEXT("在窗口里用下拉菜单二选一，不能同时开启。")));
+                    Menu->AddSlot().AutoHeight().Padding(3)[Playback];
                     return Menu;
                 })]
             +SHorizontalBox::Slot().AutoWidth().Padding(0,0,4,0)
@@ -249,14 +277,14 @@ TSharedRef<SWidget> AStudioMode::BuildLiveDock()
         +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,4)[StartButton]
         +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,4)[SettingsButton]
         +SVerticalBox::Slot().AutoHeight()[ObsButton];
-    auto Close=DockButton(TEXT("▾ 收起直播工作台"),[this]{bLiveDock=false;});
+    auto Close=DockButton(TEXT("收起直播工作台"),[this]{bLiveDock=false;});
     static const FSlateRoundedBoxBrush DrawerSurface(C(20,27,37),10);
     auto Drawer=SNew(SBorder).BorderImage(&DrawerSurface).Padding(FMargin(8,4))
         .Clipping(EWidgetClipping::ClipToBounds)
         .Visibility_Lambda([this]{return bLiveDock?EVisibility::Visible:EVisibility::Collapsed;})
         [SNew(SVerticalBox)
             +SVerticalBox::Slot().AutoHeight()
-            [SNew(SStudioDockGrip).Resize([this](float Delta){LiveDockHeight=FMath::Clamp(LiveDockHeight+Delta,118.f,390.f);})]
+            [SNew(SStudioDockGrip).Resize([this](float Delta){ResizeLiveDock(Delta);})]
             +SVerticalBox::Slot().AutoHeight().Padding(0,4,0,4)
             [SNew(SHorizontalBox)
                 +SHorizontalBox::Slot().AutoWidth().Padding(0,0,7,0)
@@ -268,10 +296,7 @@ TSharedRef<SWidget> AStudioMode::BuildLiveDock()
                     }),9,FSlateColor(Warn))]
             ]
             +SVerticalBox::Slot().AutoHeight()
-            [SNew(SBox).HeightOverride_Lambda([this]{
-                const float Height=Panel?float(Panel->GetCachedGeometry().GetLocalSize().Y):0.f;
-                return FOptionalSize(Height>0?FMath::Min(LiveDockHeight,FMath::Max(120.f,Height*.34f)):LiveDockHeight);
-            })
+            [SNew(SBox).HeightOverride_Lambda([this]{return FOptionalSize(FMath::Min(LiveDockHeight,LiveDockHeightLimit()));})
             [SNew(SHorizontalBox)
                 +SHorizontalBox::Slot().FillWidth(.52f).Padding(0,0,5,0)
                     [SNew(SBorder).BorderImage(&Card).Padding(FMargin(8,5))[SourcePanel]]
@@ -301,8 +326,9 @@ void AStudioMode::OpenAudioSource(uint8 RawKind,FGuid Edit)
         Source->Name=AudioKindLabel(Source->Kind);
         Source->bEnabled=true;
     }
-    auto Picker=SNew(SWindow).Title(T(AudioKindLabel(Source->Kind))).ClientSize(FVector2D(510,275))
-        .SupportsMaximize(false).SupportsMinimize(false);
+    const bool bPlayback=Source->Kind!=EStudioAudioKind::Input;
+    auto Picker=SNew(SWindow).Title(T(bPlayback?TEXT("应用程序或桌面音频"):AudioKindLabel(Source->Kind)))
+        .ClientSize(FVector2D(510,bPlayback?372:275)).SupportsMaximize(false).SupportsMinimize(false);
     LiveDialog=Picker;
     Picker->SetOnWindowClosed(FOnWindowClosed::CreateWeakLambda(this,[this](const TSharedRef<SWindow>&){LiveDialog.Reset();}));
     const TWeakPtr<SWindow> Weak=Picker;
@@ -310,6 +336,37 @@ void AStudioMode::OpenAudioSource(uint8 RawKind,FGuid Edit)
     auto Error=Label(FText::GetEmpty(),10,FSlateColor(Warn));
     auto Enabled=SNew(SCheckBox).IsChecked(Source->bEnabled?ECheckBoxState::Checked:ECheckBoxState::Unchecked)
         [Label(T(TEXT("启用采集（不会回放到扬声器）")),10)];
+    auto Kept=MakeShared<TArray<FStudioAudioChoice>>();
+    Kept->SetNum(3);
+    (*Kept)[uint8(Source->Kind)]=Source->Target;
+    auto ApplyKind=[Source,Kept,Name](EStudioAudioKind Kind){
+        if(Source->Kind==Kind) return;
+        (*Kept)[uint8(Source->Kind)]=Source->Target;
+        const FString PreviousLabel=AudioKindLabel(Source->Kind);
+        const FString PreviousTarget=Source->Target.Label.Left(80);
+        Source->Kind=Kind;
+        Source->Target=(*Kept)[uint8(Kind)];
+        const FString Current=Name->GetText().ToString();
+        if(Current==PreviousLabel||(!PreviousTarget.IsEmpty()&&Current==PreviousTarget))
+            Name->SetText(FText::FromString(Source->Target.Label.IsEmpty()?AudioKindLabel(Kind):Source->Target.Label.Left(80)));
+    };
+    auto Mode=SNew(SComboButton)
+        .ButtonContent()[Label(LiveText([Source]{return T(AudioKindLabel(Source->Kind));}),10)]
+        .OnGetMenuContent_Lambda([Source,ApplyKind]{
+            auto Menu=SNew(SVerticalBox);
+            for(auto Kind:{EStudioAudioKind::Application,EStudioAudioKind::Desktop})
+            {
+                const bool bSupported=Kind!=EStudioAudioKind::Application||FStudioLive::SupportsApplications();
+                const FString Title=FString(Source->Kind==Kind?TEXT("✓ "):TEXT(""))+AudioKindLabel(Kind);
+                auto Item=DockButton(*Title,[ApplyKind,Kind]{
+                    FSlateApplication::Get().DismissAllMenus();
+                    ApplyKind(Kind);
+                },bSupported);
+                if(!bSupported) Item->SetToolTipText(T(TEXT("应用程序音频采集需要 Windows 11。")));
+                Menu->AddSlot().AutoHeight().Padding(3)[Item];
+            }
+            return Menu;
+        });
     auto Target=SNew(SComboButton)
         .ButtonContent()[Label(LiveText([Source]{return Source->Target.Label.IsEmpty()?T(TEXT("选择…")):FText::FromString(Source->Target.Label);}),10)]
         .OnGetMenuContent_Lambda([Source,Name]{
@@ -321,43 +378,63 @@ void AStudioMode::OpenAudioSource(uint8 RawKind,FGuid Edit)
                     Source->Target=Choice;
                     FSlateApplication::Get().DismissAllMenus();
                 })];
-            if(Choices.IsEmpty()) List->AddSlot().Padding(6)[Label(T(TEXT("未找到可用设备或窗口，请连接设备或打开应用后重试。")),10)];
+            if(Choices.IsEmpty()) List->AddSlot().Padding(6)[Label(T(Source->Kind==EStudioAudioKind::Application?
+                TEXT("未找到正在运行的应用，请打开后重试。"):TEXT("未找到可用设备，请连接后重试。")),10)];
             return SNew(SBox).MaxDesiredHeight(260)[List];
         });
-    Picker->SetContent(SNew(SBorder).BorderImage(&Card).Padding(14)
-        [SNew(SVerticalBox)
-            +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,4)[Label(T(TEXT("来源名称")))]
-            +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,8)[Name]
-            +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,4)[Label(T(TEXT("设备 / 应用")))]
-            +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,8)[Target]
-            +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,8)[Enabled]
-            +SVerticalBox::Slot().AutoHeight()[Label(T(Source->Kind==EStudioAudioKind::Desktop?
-                TEXT("会包含系统通知。若只想播指定应用，请用应用程序音频采集。"):
-                Source->Kind==EStudioAudioKind::Application?TEXT("独立于画面；重新启动应用后请重新选择。"):
-                TEXT("一旦启用，即可在混音器查看电平。")),9,FSlateColor(Muted))]
-            +SVerticalBox::Slot().VAlign(VAlign_Center)[Error]
-            +SVerticalBox::Slot().AutoHeight()
-            [SNew(SHorizontalBox)
-             +SHorizontalBox::Slot().HAlign(HAlign_Right).Padding(0,0,5,0)
-                [DockButton(TEXT("取消"),[Weak]{if(auto W=Weak.Pin()) W->RequestDestroyWindow();})]
-             +SHorizontalBox::Slot().AutoWidth()
-                [Button(T(TEXT("保存")),[this,Source,Name,Enabled,Error,Weak]{
-                    if(!Live) return;
-                    Source->Name=Name->GetText().ToString();
-                    Source->bEnabled=Enabled->IsChecked();
-                    bool Replace=false;
-                    if(Source->bEnabled&&Live->Conflicts(Source->Kind,Source->Id))
-                    {
-                        Replace=FMessageDialog::Open(EAppMsgType::YesNo,
-                            T(TEXT("为避免重声，需关闭已启用的另一类系统声音。是否继续？")))==EAppReturnType::Yes;
-                        if(!Replace) return;
-                    }
-                    FString Reason;
-                    if(!Live->SetSource(*Source,Replace,Reason)){Error->SetText(FText::FromString(Reason));return;}
-                    SelectedAudio=Source->Id.IsValid()?Source->Id:Live->Sources().Last().Id;
-                    RefreshAudioRows();
-                    if(auto W=Weak.Pin()) W->RequestDestroyWindow();
-                },true)]]]);
+    auto Hint=Label(LiveText([Source]{
+        return T(Source->Kind==EStudioAudioKind::Desktop?
+            TEXT("会包含该播放设备上的全部声音，包括系统通知。与应用程序音频只能开启一种。"):
+            Source->Kind==EStudioAudioKind::Application?
+            TEXT("只收所选应用及其子进程。重新启动应用后请重新选择。与桌面音频只能开启一种。"):
+            TEXT("一旦启用，即可在混音器查看电平。"));
+    }),9,FSlateColor(Muted));
+    Hint->SetAutoWrapText(true);
+    auto Conflict=Label(LiveText([this,Source,Enabled]{
+        return PlaybackConflictText(Live.Get(),*Source,Enabled->IsChecked());
+    }),10,FSlateColor(Warn));
+    Conflict->SetAutoWrapText(true);
+    Conflict->SetVisibility(TAttribute<EVisibility>::CreateLambda([this,Source,Enabled]{
+        return PlaybackConflictText(Live.Get(),*Source,Enabled->IsChecked()).IsEmpty()?
+            EVisibility::Collapsed:EVisibility::Visible;
+    }));
+    auto Body=SNew(SVerticalBox);
+    if(bPlayback)
+    {
+        Body->AddSlot().AutoHeight().Padding(0,0,0,4)[Label(T(TEXT("采集方式")))];
+        Body->AddSlot().AutoHeight().Padding(0,0,0,8)[Mode];
+    }
+    Body->AddSlot().AutoHeight().Padding(0,0,0,4)[Label(T(TEXT("来源名称")))];
+    Body->AddSlot().AutoHeight().Padding(0,0,0,8)[Name];
+    Body->AddSlot().AutoHeight().Padding(0,0,0,4)[Label(LiveText([Source]{
+        return T(Source->Kind==EStudioAudioKind::Desktop?TEXT("播放设备"):
+            Source->Kind==EStudioAudioKind::Application?TEXT("应用程序"):TEXT("输入设备"));
+    }))];
+    Body->AddSlot().AutoHeight().Padding(0,0,0,8)[Target];
+    Body->AddSlot().AutoHeight().Padding(0,0,0,8)[Enabled];
+    Body->AddSlot().AutoHeight()[Hint];
+    Body->AddSlot().AutoHeight().Padding(0,6,0,0)[Conflict];
+    Body->AddSlot().VAlign(VAlign_Center)[Error];
+    Body->AddSlot().AutoHeight()
+        [SNew(SHorizontalBox)
+         +SHorizontalBox::Slot().HAlign(HAlign_Right).Padding(0,0,5,0)
+            [DockButton(TEXT("取消"),[Weak]{if(auto W=Weak.Pin()) W->RequestDestroyWindow();})]
+         +SHorizontalBox::Slot().AutoWidth()
+            [Button(LiveText([this,Source,Enabled]{
+                return PlaybackConflictText(Live.Get(),*Source,Enabled->IsChecked()).IsEmpty()?
+                    T(TEXT("保存")):T(TEXT("保存并切换"));
+            }),[this,Source,Name,Enabled,Error,Weak]{
+                if(!Live) return;
+                Source->Name=Name->GetText().ToString();
+                Source->bEnabled=Enabled->IsChecked();
+                FString Reason;
+                const bool Replace=Source->bEnabled&&Live->Conflicts(Source->Kind,Source->Id);
+                if(!Live->SetSource(*Source,Replace,Reason)){Error->SetText(FText::FromString(Reason));return;}
+                SelectedAudio=Source->Id.IsValid()?Source->Id:Live->Sources().Last().Id;
+                RefreshAudioRows();
+                if(auto W=Weak.Pin()) W->RequestDestroyWindow();
+            },true)]];
+    Picker->SetContent(SNew(SBorder).BorderImage(&Card).Padding(14)[Body]);
     FSlateApplication::Get().AddWindow(Picker);
 }
 

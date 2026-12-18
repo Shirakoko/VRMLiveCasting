@@ -69,6 +69,8 @@ private:
     void ToggleOutput();
     TSharedRef<SWidget> BuildLiveDock();
     TSharedRef<SWidget> BuildLiveDockHandle();
+    float LiveDockHeightLimit() const;
+    void ResizeLiveDock(float Delta);
     void RefreshAudioRows();
     void OpenAudioSource(uint8 Kind,FGuid Edit={});
     void OpenStreamSettings();
