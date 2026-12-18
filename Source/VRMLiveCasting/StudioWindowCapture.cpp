@@ -101,6 +101,24 @@ BOOL CALLBACK CollectWindow(HWND Window,LPARAM Data)
     return 1;
 }
 
+BOOL CALLBACK CollectDisplay(HMONITOR Monitor,HDC,LPRECT,LPARAM Data)
+{
+    MONITORINFOEXW Info={};
+    Info.cbSize=sizeof(Info);
+    if(!::GetMonitorInfoW(Monitor,&Info)) return 1;
+    auto& Choices=*reinterpret_cast<TArray<FStudioWindowChoice>*>(Data);
+    FStudioWindowChoice Choice;
+    Choice.Handle=reinterpret_cast<UPTRINT>(Monitor);
+    Choice.bDisplay=true;
+    FString Number=Info.szDevice;
+    Number.RemoveFromStart(TEXT("\\\\.\\DISPLAY"));
+    Choice.Title=FString::Printf(TEXT("屏幕 %s%s"),*Number,(Info.dwFlags&MONITORINFOF_PRIMARY)?TEXT("（主屏幕）"):TEXT(""));
+    Choice.App=FString::Printf(TEXT("%ld × %ld"),Info.rcMonitor.right-Info.rcMonitor.left,Info.rcMonitor.bottom-Info.rcMonitor.top);
+    if(Info.dwFlags&MONITORINFOF_PRIMARY) Choices.Insert(MoveTemp(Choice),0);
+    else Choices.Add(MoveTemp(Choice));
+    return 1;
+}
+
 bool ValidSize(SizeInt32 Size)
 {
     return Size.Width>0&&Size.Height>0&&Size.Width<=4096&&Size.Height<=4096;
@@ -115,6 +133,7 @@ struct FSignals
 struct FBinding
 {
     HWND Window=nullptr;
+    HMONITOR Display=nullptr;
     DWORD Process=0;
     GraphicsCaptureItem Item{nullptr};
     GraphicsCaptureItem::Closed_revoker Closed;
@@ -152,7 +171,7 @@ struct FStudioWindowCapture::FImpl
     bool Initialize(FString& OutError)
     {
         if(Device) return true;
-        OutError=TEXT("此系统无法使用窗口捕捉（需要 Windows 10 1903+ 和 DirectX 11）");
+        OutError=TEXT("此系统无法使用画面捕捉（需要 Windows 10 1903+ 和 DirectX 11）");
         if(!GDynamicRHI||RHIGetInterfaceType()!=ERHIInterfaceType::D3D11) return false;
         try
         {
@@ -195,21 +214,40 @@ TArray<FStudioWindowChoice> FStudioWindowCapture::Choices(bool bIcons)
     return MoveTemp(List.Choices);
 }
 
+TArray<FStudioWindowChoice> FStudioWindowCapture::Displays()
+{
+    TArray<FStudioWindowChoice> Choices;
+    ::EnumDisplayMonitors(nullptr,nullptr,&CollectDisplay,reinterpret_cast<LPARAM>(&Choices));
+    return Choices;
+}
+
 bool FStudioWindowCapture::Select(FGuid Key,const FStudioWindowChoice& Choice,FString& OutError)
 {
-    const HWND Window=reinterpret_cast<HWND>(Choice.Handle);
+    const HWND Window=Choice.bDisplay?nullptr:reinterpret_cast<HWND>(Choice.Handle);
+    const HMONITOR Display=Choice.bDisplay?reinterpret_cast<HMONITOR>(Choice.Handle):nullptr;
     uint32 Pid=0;
-    WCHAR Title[512]={};
-    if(!AllowedWindow(Window,&Pid)||Pid!=Choice.Pid||!::GetWindowTextW(Window,Title,UE_ARRAY_COUNT(Title))||Choice.Title!=Title)
-    { OutError=TEXT("窗口已变化，请重新打开列表"); return false; }
+    if(Choice.bDisplay)
+    {
+        const auto Available=Displays();
+        if(!Available.ContainsByPredicate([&Choice](const auto& D){return D.Handle==Choice.Handle&&D.Title==Choice.Title&&D.App==Choice.App;}))
+        { OutError=TEXT("屏幕已变化，请重新打开列表"); return false; }
+    }
+    else
+    {
+        WCHAR Title[512]={};
+        if(!AllowedWindow(Window,&Pid)||Pid!=Choice.Pid||!::GetWindowTextW(Window,Title,UE_ARRAY_COUNT(Title))||Choice.Title!=Title)
+        { OutError=TEXT("窗口已变化，请重新打开列表"); return false; }
+    }
     if(!Impl->Initialize(OutError)) return false;
     try
     {
         auto Binding=MakeUnique<FBinding>();
         Binding->Window=Window;
+        Binding->Display=Display;
         Binding->Process=Pid;
         const auto Factory=get_activation_factory<GraphicsCaptureItem,IGraphicsCaptureItemInterop>();
-        check_hresult(Factory->CreateForWindow(Window,guid_of<GraphicsCaptureItem>(),put_abi(Binding->Item)));
+        check_hresult(Display?Factory->CreateForMonitor(Display,guid_of<GraphicsCaptureItem>(),put_abi(Binding->Item)):
+            Factory->CreateForWindow(Window,guid_of<GraphicsCaptureItem>(),put_abi(Binding->Item)));
         Binding->Closed=Binding->Item.Closed(auto_revoke,[Signals=Binding->Signals](auto&&,auto&&){
             Signals->Closed.Store(true);
         });
@@ -217,7 +255,7 @@ bool FStudioWindowCapture::Select(FGuid Key,const FStudioWindowChoice& Choice,FS
         OutError.Reset();
         return true;
     }
-    catch(const hresult_error&) { OutError=TEXT("无法捕捉所选窗口，请选择其他普通应用窗口"); return false; }
+    catch(const hresult_error&) { OutError=Choice.bDisplay?TEXT("无法捕捉所选屏幕"):TEXT("无法捕捉所选窗口，请选择其他普通应用窗口"); return false; }
 }
 
 void FStudioWindowCapture::BeginFrame()
@@ -225,33 +263,36 @@ void FStudioWindowCapture::BeginFrame()
     for(const auto& Entry:Impl->Bindings) Entry.Value->bUsed=false;
 }
 
-UTexture2D* FStudioWindowCapture::Frame(FGuid Key,bool bCursor,FString& Status,bool& bChanged)
+UTexture2D* FStudioWindowCapture::Frame(FGuid Key,bool bDisplay,bool bCursor,FString& Status,bool& bChanged)
 {
     auto* Found=Impl->Bindings.Find(Key);
-    if(!Found) { Status=TEXT("未连接 · 请选择窗口"); return nullptr; }
+    const TCHAR* Kind=bDisplay?TEXT("屏幕"):TEXT("窗口");
+    if(!Found) { Status=FString::Printf(TEXT("未连接 · 请选择%s"),Kind); return nullptr; }
     auto& B=**Found;
     B.bUsed=true;
     DWORD Process=0;
-    if(B.Signals->Closed.Load()||!::GetWindowThreadProcessId(B.Window,&Process)||Process!=B.Process)
+    MONITORINFO Monitor={sizeof(MONITORINFO)};
+    if(B.Signals->Closed.Load()||(B.Display?!::GetMonitorInfoW(B.Display,&Monitor):
+        (!::GetWindowThreadProcessId(B.Window,&Process)||Process!=B.Process)))
     {
-        Status=TEXT("窗口已关闭 · 请选择窗口");
+        Status=bDisplay?TEXT("屏幕已断开 · 请选择屏幕"):TEXT("窗口已关闭 · 请选择窗口");
         Impl->Bindings.Remove(Key);
         return nullptr;
     }
-    if(::IsIconic(B.Window)||!::IsWindowVisible(B.Window)||IsCloaked(B.Window))
+    if(B.Window&&(::IsIconic(B.Window)||!::IsWindowVisible(B.Window)||IsCloaked(B.Window)))
     {
         Status=TEXT("窗口不可见 · 已暂停");
         B.Pause();
         return nullptr;
     }
-    if(B.bFailed) { Status=TEXT("捕捉失败 · 请选择窗口"); return nullptr; }
+    if(B.bFailed) { Status=FString::Printf(TEXT("捕捉失败 · 请重新选择%s"),Kind); return nullptr; }
     const double Now=FPlatformTime::Seconds();
     try
     {
         if(!B.Session)
         {
             B.PoolSize=B.Item.Size();
-            if(!ValidSize(B.PoolSize)) { Status=TEXT("窗口尺寸不受支持（最大 4096 × 4096）"); return nullptr; }
+            if(!ValidSize(B.PoolSize)) { Status=TEXT("尺寸超限 · 最大 4096 × 4096"); return nullptr; }
             if(B.Signals->CopyPending.Load()) return nullptr;
             B.Pool=Direct3D11CaptureFramePool::CreateFreeThreaded(Impl->Device,DirectXPixelFormat::B8G8R8A8UIntNormalized,3,B.PoolSize);
             B.Session=B.Pool.CreateCaptureSession(B.Item);
@@ -282,7 +323,7 @@ UTexture2D* FStudioWindowCapture::Frame(FGuid Key,bool bCursor,FString& Status,b
                 if(Size.Width!=B.PoolSize.Width||Size.Height!=B.PoolSize.Height)
                 {
                     B.Pause(); // Restart with the new extent, without showing stale pixels.
-                    Status=TEXT("窗口尺寸变化 · 等待画面");
+                    Status=TEXT("尺寸变化 · 等待画面");
                     return nullptr;
                 }
                 if(!B.Texture)
@@ -319,13 +360,13 @@ UTexture2D* FStudioWindowCapture::Frame(FGuid Key,bool bCursor,FString& Status,b
             }
         }
         Status=B.bHasFrame?(Impl->bCursorSetting?TEXT("捕捉中"):TEXT("捕捉中 · 系统不支持切换指针")):
-            (Now-B.StartTime<3?TEXT("等待窗口首帧…"):TEXT("未收到画面 · 检查应用是否允许捕捉"));
+            (Now-B.StartTime<3?TEXT("等待首帧…"):TEXT("未收到画面 · 检查系统是否允许捕捉"));
         return B.bHasFrame?B.Texture.Get():nullptr;
     }
     catch(const hresult_error&)
     {
         B.Pause(); B.bFailed=true;
-        Status=TEXT("捕捉中断 · 请重新选择窗口");
+        Status=FString::Printf(TEXT("捕捉中断 · 请重新选择%s"),Kind);
         return nullptr;
     }
 }

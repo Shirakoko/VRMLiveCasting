@@ -11,6 +11,7 @@ struct FStudioWindowChoice
     FString Title;
     FString App;
     TArray<uint8> IconBGRA;
+    bool bDisplay=false;
     FText Label() const { return FText::FromString(App.IsEmpty()?Title:Title+TEXT("  ·  ")+App); }
 };
 
@@ -21,9 +22,10 @@ public:
     FStudioWindowCapture();
     ~FStudioWindowCapture();
     static TArray<FStudioWindowChoice> Choices(bool bIcons=false);
+    static TArray<FStudioWindowChoice> Displays();
     bool Select(FGuid Key,const FStudioWindowChoice& Choice,FString& Error);
     void BeginFrame();
-    UTexture2D* Frame(FGuid Key,bool bCursor,FString& Status,bool& bChanged);
+    UTexture2D* Frame(FGuid Key,bool bDisplay,bool bCursor,FString& Status,bool& bChanged);
     void EndFrame(TFunctionRef<bool(FGuid)> KeepInactive);
 private:
     struct FImpl;

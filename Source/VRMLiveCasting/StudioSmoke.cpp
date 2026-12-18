@@ -1,5 +1,7 @@
 #include "StudioMode.h"
 #include "StudioWindowCapture.h"
+#include "StudioLive.h"
+#include "Algo/Count.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Framework/Application/SlateApplication.h"
 #include "HAL/FileManager.h"
@@ -11,8 +13,103 @@
 #include "Misc/Paths.h"
 #include "Modules/ModuleManager.h"
 #include "HAL/PlatformMemory.h"
+#include "Widgets/Input/SButton.h"
 #include "Windows/WindowsHWrapper.h"
 #include <webp/encode.h>
+
+void AStudioMode::TestStreamOutput()
+{
+    if(StreamTestStage<0) return;
+    const auto Finish=[this](bool Passed,const FString& Extra){
+        if(Live) Live->Stop();
+        FFileHelper::SaveStringToFile(FString::Printf(TEXT("passed=%d %s\n"),Passed,*Extra),
+            *(FPaths::ProjectSavedDir()/TEXT("Studio-stream.txt")));
+        StreamTestStage=-1;
+        FPlatformMisc::RequestExitWithStatus(false,Passed?0:1);
+    };
+    const double Now=FPlatformTime::Seconds();
+    if(!StreamTestStart) StreamTestStart=Now;
+    FString AudioToken;
+    FParse::Value(FCommandLine::Get(),TEXT("StudioTestAudioToken="),AudioToken);
+    if(!StreamTestStage)
+    {
+        if(!AudioToken.IsEmpty()&&!bStreamTestMixed)
+        {
+            if(Now-StreamTestStart>12){Finish(false,TEXT("synthetic application audio was not captured"));return;}
+            if(!StreamAudioB.IsValid())
+            {
+                const auto Choices=FStudioLive::Choices(EStudioAudioKind::Application);
+                const auto* A=Choices.FindByPredicate([&](const auto& C){return C.Label.Contains(AudioToken+TEXT("-A"));});
+                const auto* B=Choices.FindByPredicate([&](const auto& C){return C.Label.Contains(AudioToken+TEXT("-B"));});
+                if(!A||!B) return;
+                FString Reason;
+                FStudioAudioSource First;
+                First.Id=StreamAudioA=FGuid::NewGuid();
+                First.Kind=EStudioAudioKind::Application;
+                First.Name=TEXT("测试应用 A");
+                First.bEnabled=true;
+                First.Target=*A;
+                auto Second=First;
+                Second.Id=StreamAudioB=FGuid::NewGuid();
+                Second.Name=TEXT("测试应用 B");
+                Second.Target=*B;
+                if(!Live->SetSource(First,false,Reason)||!Live->SetSource(Second,false,Reason))
+                { Finish(false,Reason); return; }
+                First.Id=FGuid::NewGuid();
+                if(Live->SetSource(First,false,Reason)||!Live->Conflicts(EStudioAudioKind::Desktop))
+                { Finish(false,TEXT("audio source deduplication failed")); return; }
+                RefreshAudioRows();
+            }
+            const auto A=Live->Meter(StreamAudioA),B=Live->Meter(StreamAudioB);
+            if(A.Left<.004f||B.Left<.004f) return;
+            bStreamTestMixed=true;
+        }
+        int32 Port=0,Height=1080,Fps=30;
+        FParse::Value(FCommandLine::Get(),TEXT("StudioTestStreamPort="),Port);
+        FParse::Value(FCommandLine::Get(),TEXT("StudioTestStreamHeight="),Height);
+        FParse::Value(FCommandLine::Get(),TEXT("StudioTestStreamFps="),Fps);
+        if(Port<1024||Port>65535){ Finish(false,TEXT("missing local test port")); return; }
+        FStudioStreamSettings S;
+        S.Server=FString::Printf(TEXT("%s://localhost:%d/live"),
+            FParse::Param(FCommandLine::Get(),TEXT("StudioTestStreamTls"))?TEXT("rtmps"):TEXT("rtmp"),Port);
+        S.Key=TEXT("fixture");
+        S.Height=Height;
+        S.Fps=Fps;
+        FString Error;
+        if(!Live->SetSettings(S,Error)||!Live->Start(Error)){ Finish(false,Error); return; }
+        StreamTestStart=Now;
+        StreamTestStage=1;
+        return;
+    }
+    const auto State=Live->Status();
+    const bool Reconnect=FParse::Param(FCommandLine::Get(),TEXT("StudioTestReconnect"));
+    int32 Requested=6;
+    FParse::Value(FCommandLine::Get(),TEXT("StudioTestStreamSeconds="),Requested);
+    const int32 Duration=FMath::Clamp(Requested,4,1800);
+    if(State.State==EStudioLiveState::Failed){ Finish(false,State.Error); return; }
+    if(Now-StreamTestStart>Duration+35){ Finish(false,TEXT("stream state timed out")); return; }
+    const FString Stats=FString::Printf(TEXT("encoder=%s kbps=%d dropped=%d retry=%d seconds=%.2f"),
+        *State.Encoder,State.Kbps,State.Dropped,State.Retry,State.Seconds);
+    if(StreamTestStage==1&&State.State==EStudioLiveState::Live)
+    {
+        bStreamTestSawLive=true;
+        FFileHelper::SaveStringToFile(Stats,*(FPaths::ProjectSavedDir()/TEXT("Studio-stream-live.txt")));
+        StreamTestStage=2;
+    }
+    if(StreamTestStage==2&&State.State==EStudioLiveState::Live&&State.Kbps>0&&State.Seconds>=Duration&&
+       (!Reconnect||State.Retry>0))
+    {
+        Live->Stop();
+        StreamTestStage=3;
+        FFileHelper::SaveStringToFile(Stats,*(FPaths::ProjectSavedDir()/TEXT("Studio-stream-stopped.txt")));
+    }
+    if(StreamTestStage==3&&State.State==EStudioLiveState::Idle)
+    {
+        FString Extra;
+        FFileHelper::LoadFileToString(Extra,*(FPaths::ProjectSavedDir()/TEXT("Studio-stream-stopped.txt")));
+        Finish(bStreamTestSawLive,Extra+(bStreamTestMixed?TEXT(" app_sources=2"):TEXT("")));
+    }
+}
 
 namespace
 {
@@ -63,6 +160,15 @@ void AStudioMode::TestWorkspace()
     };
     auto Advance=[this]{++TestStep; TestAfter=TestTime+.25;};
     auto Path=[this](const TCHAR* File){return TestFolder/File;};
+    auto PreviewBounds=[this]{
+        const auto Preview=TestLivePreview.Pin();
+        return Preview?Preview->GetPaintSpaceGeometry().GetRenderBoundingRect():FSlateRect();
+    };
+    const auto DrawerBounds=[this]{
+        const auto Drawer=TestLiveDrawer.Pin();
+        return Drawer&&Drawer->GetVisibility()==EVisibility::Visible?
+            Drawer->GetPaintSpaceGeometry().GetRenderBoundingRect():FSlateRect();
+    };
     auto Samples=[this](FColor& Top,FColor& Bottom,FColor& Edge){
         TArray<FColor> Pixels;
         if(!Screen->GameThread_GetRenderTargetResource()->ReadPixels(Pixels)||Pixels.Num()!=1920*1080) return false;
@@ -248,6 +354,7 @@ void AStudioMode::TestWorkspace()
         }
         case 11:
             SaveTestUI(Panel.ToSharedRef(),TEXT("Studio-Camera-UI.png"));
+            TestExpandedPreviewBounds=PreviewBounds();
             bInspector=false;
             Check(Library.Selected==TestScene&&Avatar&&Look.Color==FLinearColor::Blue&&
                 SceneMessage.StartsWith(TEXT("未切换场景")),TEXT("bad_model_preserved"));
@@ -256,6 +363,10 @@ void AStudioMode::TestWorkspace()
             break;
         case 12:
             SaveTestUI(Panel.ToSharedRef(),TEXT("Studio-Folded-UI.png"));
+            Check(TestExpandedPreviewBounds.GetSize2f().X>0&&TestExpandedPreviewBounds.GetSize2f().Y>0&&
+                TestExpandedPreviewBounds==PreviewBounds(),TEXT("inspector_toggle_preserves_preview_bounds"));
+            Check(!bLiveDock&&DrawerBounds().GetSize2f().Y==0,TEXT("live_drawer_starts_closed"));
+            if(auto Open=TestOpenLiveDrawer.Pin()) Open->SimulateClick();
             ActiveTab=3;
             bInspector=true;
             Check(Library.Selected==TestBrokenPicture&&Avatar&&PictureErrors.Contains(Path(TEXT("missing.webp")).ToLower())
@@ -264,12 +375,21 @@ void AStudioMode::TestWorkspace()
             Advance();
             break;
         case 13:
+            TestExpandedDrawerBounds=DrawerBounds();
+            Check(bLiveDock&&TestExpandedDrawerBounds.GetSize2f().Y>0&&
+                TestExpandedPreviewBounds==PreviewBounds(),TEXT("live_drawer_open_preserves_preview_bounds"));
+            SaveTestUI(Panel.ToSharedRef(),TEXT("Studio-LiveDrawer-UI.png"));
+            LiveDockHeight=126;
             Check(Library.Selected==TestScene&&Avatar&&Pictures.Num()==2&&Look.Layers.Num()==2
                 &&!IsDirty()&&Tracker.Running()&&Output.IsValid(),TEXT("switch_scene_keeps_tracking_output"));
             SwitchScene({});
             Advance();
             break;
         case 14:
+            Check(DrawerBounds().GetSize2f().Y<TestExpandedDrawerBounds.GetSize2f().Y&&
+                DrawerBounds().Bottom==TestExpandedDrawerBounds.Bottom&&TestExpandedPreviewBounds==PreviewBounds(),
+                TEXT("live_drawer_resize_preserves_preview_bounds"));
+            if(auto Close=TestCloseLiveDrawer.Pin()) Close->SimulateClick();
             Check(!Library.Selected.IsValid()&&Avatar&&Look.Layers.IsEmpty()&&Tracker.Running()&&Output.IsValid(),
                 TEXT("new_scene_inherits_character"));
             Check(Look.LightColor==FLinearColor::FromSRGBColor(FColor(255,193,112)),TEXT("new_scene_inherits_light_color"));
@@ -277,6 +397,8 @@ void AStudioMode::TestWorkspace()
             Advance();
             break;
         case 15:
+            Check(!bLiveDock&&DrawerBounds().GetSize2f().Y==0&&
+                TestExpandedPreviewBounds==PreviewBounds(),TEXT("live_drawer_close_preserves_preview_bounds"));
             Check(RemoveScene(TestScene)&&!Library.Selected.IsValid()&&Avatar&&Pictures.Num()==2,TEXT("delete_keeps_working"));
             if(TestWindowToken.IsEmpty()) FinishSmoke();
             else { Advance(); TestDeadline=TestTime+5; }
@@ -315,6 +437,7 @@ void AStudioMode::TestWindowWorkspace()
         return Read(A,B)&&Predicate(A,B);
     };
     const auto TwoSources=[&]{return SourceSizes.Contains(TestLayerA)&&SourceSizes.Contains(TestLayerB);};
+    const auto CaptureCount=[this]{return Algo::CountIf(Look.Layers,[this](const auto& L){return L.IsLiveCapture()&&SourceSizes.Contains(L.Id);});};
     const auto HwndA=reinterpret_cast<HWND>(TestNativeA);
     const auto HwndB=reinterpret_cast<HWND>(TestNativeB);
     switch(TestStep)
@@ -323,10 +446,14 @@ void AStudioMode::TestWindowWorkspace()
         {
             const FString Prefix=TEXT("VLC-Capture-")+TestWindowToken;
             const auto Choices=FStudioWindowCapture::Choices();
-            const auto* A=Choices.FindByPredicate([&](const auto& Choice){return Choice.Title==Prefix+TEXT("-A");});
-            const auto* B=Choices.FindByPredicate([&](const auto& Choice){return Choice.Title==Prefix+TEXT("-B");});
-            if(!OnDeadline(A&&B,TEXT("fixture_windows_enumerated"))) break;
-            if(!A||!B) { FinishSmoke(); return; }
+            TArray<const FStudioWindowChoice*> Fixtures;
+            for(const TCHAR* Suffix:{TEXT("-A"),TEXT("-B"),TEXT("-C"),TEXT("-D"),TEXT("-E")})
+                if(const auto* Choice=Choices.FindByPredicate([&](const auto& C){return C.Title==Prefix+Suffix;})) Fixtures.Add(Choice);
+            const bool bFound=Fixtures.Num()==FStudioLibrary::MaxLiveCaptures;
+            if(!OnDeadline(bFound,TEXT("five_fixture_windows_enumerated"))) break;
+            if(!bFound) { FinishSmoke(); return; }
+            const auto* A=Fixtures[0];
+            const auto* B=Fixtures[1];
             Look.Layers.Reset();
             Look.Color=FLinearColor::Green;
             RequestPicture(TestFolder/TEXT("背景.png"));
@@ -343,16 +470,25 @@ void AStudioMode::TestWindowWorkspace()
             { Check(false,TEXT("wgc_bind_b")); TestDetails+=BackgroundMessage+TEXT("\n"); FinishSmoke(); return; }
             TestNativeB=B->Handle; TestLayerB=SelectedLayer;
             EditLayer(TestLayerB,[](auto& L){L.Fit=EStudioFit::Stretch; L.Center=FVector2D(.75,.2); L.Size=FVector2D(.48,.36);});
-            Check(!BindWindow(*A),TEXT("two_window_limit"));
+            for(int32 I=2;I<Fixtures.Num();++I)
+            {
+                if(!BindWindow(*Fixtures[I]))
+                { Check(false,TEXT("wgc_bind_extra")); TestDetails+=BackgroundMessage+TEXT("\n"); FinishSmoke(); return; }
+                EditLayer(SelectedLayer,[I](auto& L){L.Center=FVector2D(.22+.25*(I-2),.53); L.Size=FVector2D(.2,.18);});
+            }
+            Check(!BindWindow(*A)&&BackgroundMessage.Contains(TEXT("5")),TEXT("five_window_limit"));
             Check(SaveScene({},TEXT("窗口画布")),TEXT("window_scene_saved"));
             TestWindowsScene=Library.Selected;
+            FStudioLibrary Reloaded;
+            Check(Reloaded.Read(WorkingPath)&&Reloaded.Working.Layers.Num()==FStudioLibrary::MaxLayers,
+                TEXT("five_window_scene_round_trip"));
             Advance();
             break;
         }
         case 17:
-            if(!OnDeadline(TwoSources()&&Match([](const auto& A,const auto& B){
+            if(!OnDeadline(CaptureCount()==FStudioLibrary::MaxLiveCaptures&&Match([](const auto& A,const auto& B){
                 return A.R>220&&A.G<30&&A.B<30&&B.B>220&&B.R<30;
-            }),TEXT("two_wgc_sources_rendered_pixels"))) break;
+            }),TEXT("five_wgc_sources_and_composite_pixels"))) break;
             if(!TwoSources())
                 TestDetails+=FString::Printf(TEXT("wgc_status: %s / %s\n"),*WindowStatus.FindRef(TestLayerA),*WindowStatus.FindRef(TestLayerB));
             if(TestStressSeconds)
@@ -377,7 +513,7 @@ void AStudioMode::TestWindowWorkspace()
                         const double Rate=TestStressFrames/Actual;
                         const auto Memory=FPlatformMemory::GetStats().UsedPhysical;
                         ++TestStressSamples;
-                        if(!TwoSources()) ++TestStressMisses;
+                        if(CaptureCount()!=FStudioLibrary::MaxLiveCaptures) ++TestStressMisses;
                         if(!TestStressBaseMemory&&Now>=TestStressStart+10) TestStressBaseMemory=Memory;
                         if(TestStressBaseMemory)
                         {
@@ -440,17 +576,46 @@ void AStudioMode::TestWindowWorkspace()
             Advance();
             break;
         case 25:
-            if(!OnDeadline(!SourceSizes.Contains(TestLayerA)&&SourceSizes.Contains(TestLayerB)&&Look.Layers.Num()==5,
+            if(!OnDeadline(!SourceSizes.Contains(TestLayerA)&&SourceSizes.Contains(TestLayerB)&&Look.Layers.Num()==FStudioLibrary::MaxLayers,
                 TEXT("wgc_window_close_retains_layout"))) break;
             WindowCapture.Reset(); // Simulate a new process with the saved scene but no live authorizations.
             WindowStatus.Reset();
             Advance();
             break;
         case 26:
-            Check(!SourceSizes.Contains(TestLayerA)&&!SourceSizes.Contains(TestLayerB)&&Look.Layers.Num()==5,
+            Check(CaptureCount()==0&&Look.Layers.Num()==FStudioLibrary::MaxLayers,
                 TEXT("wgc_saved_handles_not_restored"));
+            Advance();
+            break;
+        case 27:
+        {
+            if(!bTestDisplayCapture) { FinishSmoke(); break; }
+            const auto Displays=FStudioWindowCapture::Displays();
+            Look.Layers.Reset();
+            if(Displays.IsEmpty()||!BindWindow(Displays[0]))
+            { Check(false,TEXT("wgc_display_bound")); TestDetails+=BackgroundMessage+TEXT("\n"); FinishSmoke(); break; }
+            TestDisplayLayer=SelectedLayer;
+            // Receive a real frame, but never composite, read back or save desktop pixels.
+            EditLayer(TestDisplayLayer,[](auto& L){L.Opacity=0;});
+            Advance();
+            break;
+        }
+        case 28:
+        {
+            auto* L=FindLayer(TestDisplayLayer);
+            if(!OnDeadline(L&&L->Type==EStudioLayerType::Display&&SourceSizes.Contains(TestDisplayLayer),TEXT("wgc_display_frame"))) break;
+            TestDetails+=FString::Printf(TEXT("display_status: %s\n"),*WindowStatus.FindRef(TestDisplayLayer));
+            if(L)
+            {
+                L->bVisible=false;
+                FStudioLibrary Reloaded;
+                SaveWorkspace();
+                Check(Reloaded.Read(WorkingPath)&&Reloaded.Working.Layers.Num()==1&&
+                    Reloaded.Working.Layers[0].Type==EStudioLayerType::Display,TEXT("display_scene_round_trip"));
+            }
             FinishSmoke();
             break;
+        }
         default: break;
     }
 }

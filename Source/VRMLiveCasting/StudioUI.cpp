@@ -1,5 +1,6 @@
 #include "StudioMode.h"
 #include "StudioWindowCapture.h"
+#include "StudioLive.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Input/DragAndDrop.h"
 #include "Rendering/DrawElements.h"
@@ -11,6 +12,7 @@
 #include "Brushes/SlateDynamicImageBrush.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SComboButton.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Input/SNumericEntryBox.h"
@@ -519,14 +521,15 @@ private:
 bool AStudioMode::BindWindow(const FStudioWindowChoice& Choice,FGuid Replace)
 {
     if(Busy()) return false;
+    const auto Type=Choice.bDisplay?EStudioLayerType::Display:EStudioLayerType::Window;
     auto* L=FindLayer(Replace);
-    if(Replace.IsValid()&&(!L||L->bLocked||L->Type!=EStudioLayerType::Window)) return false;
+    if(Replace.IsValid()&&(!L||L->bLocked||L->Type!=Type)) return false;
     if(!L)
     {
-        if(Look.Layers.Num()>=FStudioLibrary::MaxLayers){ BackgroundMessage=TEXT("最多添加 8 个图片和窗口图层"); return false; }
         int32 Count=0;
-        for(const auto& Other:Look.Layers) if(Other.Type==EStudioLayerType::Window) ++Count;
-        if(Count>=FStudioLibrary::MaxWindows){ BackgroundMessage=TEXT("最多添加 2 个应用窗口图层"); return false; }
+        for(const auto& Other:Look.Layers) if(Other.IsLiveCapture()) ++Count;
+        if(Count>=FStudioLibrary::MaxLiveCaptures){ BackgroundMessage=TEXT("窗口和屏幕合计最多添加 5 个捕捉图层"); return false; }
+        if(Look.Layers.Num()>=FStudioLibrary::MaxLayers){ BackgroundMessage=TEXT("最多添加 8 个图层"); return false; }
     }
     if(!WindowCapture) WindowCapture=MakeShared<FStudioWindowCapture>();
     const FGuid Key=FGuid::NewGuid();
@@ -535,7 +538,7 @@ bool AStudioMode::BindWindow(const FStudioWindowChoice& Choice,FGuid Replace)
     {
         L=&Look.Layers.AddDefaulted_GetRef();
         L->Id=FGuid::NewGuid();
-        L->Type=EStudioLayerType::Window;
+        L->Type=Type;
         L->Name=Choice.Title.Left(80);
         L->Size=FVector2D(.8);
     }
@@ -546,16 +549,16 @@ bool AStudioMode::BindWindow(const FStudioWindowChoice& Choice,FGuid Replace)
     return true;
 }
 
-void AStudioMode::ChooseWindow(FGuid Replace)
+void AStudioMode::ChooseCapture(bool bDisplay,FGuid Replace)
 {
     if(Busy()) return;
     if(auto Existing=WindowPicker.Pin()) { Existing->BringToFront(); return; }
-    auto Picker=SNew(SWindow).Title(T(TEXT("选择应用窗口"))).ClientSize(FVector2D(550,420))
+    auto Picker=SNew(SWindow).Title(T(bDisplay?TEXT("选择屏幕"):TEXT("选择应用窗口"))).ClientSize(FVector2D(550,420))
         .SupportsMaximize(false).SupportsMinimize(false);
     WindowPicker=Picker;
     Picker->SetOnWindowClosed(FOnWindowClosed::CreateWeakLambda(this,[this](const TSharedRef<SWindow>&){WindowPicker.Reset();}));
     TWeakPtr<SWindow> Weak=Picker;
-    const auto Choices=FStudioWindowCapture::Choices(true);
+    const auto Choices=bDisplay?FStudioWindowCapture::Displays():FStudioWindowCapture::Choices(true);
     auto List=SNew(SScrollBox);
     for(const auto& Choice:Choices)
     {
@@ -573,11 +576,13 @@ void AStudioMode::ChooseWindow(FGuid Replace)
                     [Icon?StaticCastSharedRef<SWidget>(SNew(SImage).Image_Lambda([Icon]{return Icon.Get();})):Label(T(TEXT("▣")))]
                     +SHorizontalBox::Slot().VAlign(VAlign_Center)[Label(Choice.Label())]]];
     }
-    if(Choices.IsEmpty()) List->AddSlot()[Label(T(TEXT("无可用窗口，请打开目标应用后重试。")))];
+    if(Choices.IsEmpty()) List->AddSlot()[Label(T(bDisplay?TEXT("没有找到可用屏幕。"):TEXT("无可用窗口，请打开目标应用后重试。")))];
     Picker->SetContent(SNew(SBorder).BorderImage(&Card).Padding(14)
         [SNew(SVerticalBox)
         +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,10)
-            [Label(T(TEXT("所选窗口立即上屏，不含声音。")),10,FSlateColor(Muted))]
+            [SNew(STextBlock).Text(T(bDisplay?TEXT("会展示整块屏幕（包括通知）。避免让工作台或 OBS 预览出现在所选屏幕上。"):
+                TEXT("所选窗口立即上屏，不含声音。")))
+                .ColorAndOpacity(FSlateColor(Muted)).AutoWrapText(true).Font(FCoreStyle::GetDefaultFontStyle("Regular",12))]
         +SVerticalBox::Slot()[List]]);
     FSlateApplication::Get().AddWindow(Picker);
 }
@@ -594,11 +599,12 @@ TSharedRef<SWidget> AStudioMode::BuildLayersUI()
     const auto Editable=Active([this]{const auto* L=ActiveLayer(); return !Busy()&&L&&!L->bLocked;});
     Row(Box,SNew(SHorizontalBox)
         +SHorizontalBox::Slot().Padding(0,0,4,0)[Button(T(TEXT("＋ 图片")),[this]{SelectFile(EFile::Picture);},true,Available)]
-        +SHorizontalBox::Slot()[Button(T(TEXT("＋ 窗口")),[this]{ChooseWindow();},true,Available)]);
+        +SHorizontalBox::Slot().Padding(0,0,4,0)[Button(T(TEXT("＋ 窗口")),[this]{ChooseCapture(false);},true,Available)]
+        +SHorizontalBox::Slot()[Button(T(TEXT("＋ 屏幕")),[this]{ChooseCapture(true);},true,Available)]);
     Row(Box,SNew(SComboButton).ButtonContent()[Label(T(TEXT("快速布局")))]
         .OnGetMenuContent_Lambda([this]()->TSharedRef<SWidget>{
             auto Menu=SNew(SVerticalBox);
-            const TCHAR* Modes[]={TEXT("聊天 · 图片铺满"),TEXT("内容直播 · 窗口铺满"),TEXT("演示 · 窗口靠左")};
+            const TCHAR* Modes[]={TEXT("聊天 · 图片铺满"),TEXT("内容直播 · 捕捉画面铺满"),TEXT("演示 · 捕捉画面靠左")};
             for(int32 I=0;I<3;++I) Menu->AddSlot().AutoHeight().Padding(3)[Button(T(Modes[I]),[this,I]{
                 FSlateApplication::Get().DismissAllMenus(); ApplyLayout(I);
             })];
@@ -618,7 +624,6 @@ TSharedRef<SWidget> AStudioMode::BuildLayersUI()
             int32 Split;
             if(State.FindChar(TEXT('·'),Split)) State=State.Left(Split).TrimEnd();
             if(State.StartsWith(TEXT("等待"))||State.StartsWith(TEXT("加载图片"))) return FString(TEXT("等待中"));
-            if(State.StartsWith(TEXT("窗口尺寸不受支持"))) return FString(TEXT("尺寸超限"));
             return State.Len()>5?FString(TEXT("加载失败")):State;
         };
         auto Name=Label(Text([Get]{const auto* L=Get(); return L?FText::FromString(L->Name):FText();}),11,
@@ -724,7 +729,7 @@ TSharedRef<SWidget> AStudioMode::BuildLayersUI()
 
     auto Details=SNew(SVerticalBox);
     const auto Source=Text([this]{
-        if(const auto* L=ActiveLayer()) return FText::FromString(L->Type==EStudioLayerType::Window?L->WindowLabel:L->Path);
+        if(const auto* L=ActiveLayer()) return FText::FromString(L->IsLiveCapture()?L->WindowLabel:L->Path);
         return FText();
     });
     auto SourceLabel=Label(Source,10,FSlateColor(Mint));
@@ -737,7 +742,7 @@ TSharedRef<SWidget> AStudioMode::BuildLayersUI()
             .OnMouseButtonDown_Lambda([this](const FGeometry&,const FPointerEvent& E){
                 auto* L=ActiveLayer();
                 if(!L||L->bLocked||E.GetEffectingButton()!=EKeys::LeftMouseButton) return FReply::Unhandled();
-                if(L->Type==EStudioLayerType::Window) ChooseWindow(L->Id);
+                if(L->IsLiveCapture()) ChooseCapture(L->Type==EStudioLayerType::Display,L->Id);
                 else SelectFile(EFile::Picture,L->Id);
                 return FReply::Handled();
             })[SourceLabel]]);
@@ -757,7 +762,7 @@ TSharedRef<SWidget> AStudioMode::BuildLayersUI()
     auto Cursor=Button(Text([this]{auto* L=ActiveLayer();return T(L&&L->bCursor?TEXT("隐藏指针"):TEXT("捕捉指针"));}),
         [this]{EditLayer(SelectedLayer,[](auto& L){if(!L.bLocked) L.bCursor=!L.bCursor;});},false,Editable);
     Cursor->SetVisibility(TAttribute<EVisibility>::CreateLambda([this]{
-        const auto* L=ActiveLayer();return L&&L->Type==EStudioLayerType::Window?EVisibility::Visible:EVisibility::Collapsed;
+        const auto* L=ActiveLayer();return L&&L->IsLiveCapture()?EVisibility::Visible:EVisibility::Collapsed;
     }));
     Row(Details,Cursor);
     const auto Value=[this,Editable](const TCHAR* Title,TFunction<double(const FStudioLayer&)> Get,
@@ -939,6 +944,8 @@ void AStudioMode::ConfirmSceneSwitch(FGuid Id)
         OpenNameDialog(TEXT("另存为场景"),FString(),[&](const FString& Name){Continue=SaveScene(FGuid(),Name);return Continue;});
     if(Continue) SwitchScene(Id);
 }
+
+#include "StudioLiveUI.inl"
 
 TSharedRef<SWidget> AStudioMode::BuildUI()
 {
@@ -1124,6 +1131,8 @@ TSharedRef<SWidget> AStudioMode::BuildUI()
             (Tracker.HasError()?TEXT("异常"):Found?TEXT("追踪中"):Tracker.Running()?TEXT("等待"):TEXT("未启动")));
     }),10,StatusColor(Face));};
 
+    const auto Preview=BuildPreview();
+    if(Testing) TestLivePreview=Preview;
     return SNew(SStudioRoot).Studio(this)
     [
         SNew(SBorder).BorderImage(&Canvas).Padding(0)
@@ -1173,27 +1182,39 @@ TSharedRef<SWidget> AStudioMode::BuildUI()
             +SVerticalBox::Slot().Padding(0,10,10,10)
             [
                 SNew(SHorizontalBox)
-                +SHorizontalBox::Slot().AutoWidth()
-                [
-                    SNew(SBox).WidthOverride(392).Padding(10,0,0,0).Visibility_Lambda([this]{return bInspector?EVisibility::Visible:EVisibility::Collapsed;})
-                    [
-                        SNew(SBorder).BorderImage(&Card).Padding(10)
-                        [
-                            SNew(SVerticalBox)
-                            +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,12)[TabsRow]
-                            +SVerticalBox::Slot()[Inspector]
-                        ]
-                    ]
-                ]
-                +SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0,0,6,0)[Fold]
+                +SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0,0,6,0)
+                [SNew(SBox).WidthOverride(32)[Fold]]
                 +SHorizontalBox::Slot()
                 [
                     SNew(SVerticalBox)
                     +SVerticalBox::Slot()
                     [
-                        SNew(SBorder).BorderImage(&PreviewWell).Padding(4)
-                        .ToolTipText(Text([this]{return FText::FromString(FString::Printf(TEXT("1920 × 1080 · %.0f FPS"),FPS));}))
-                        [SNew(SScaleBox).Stretch(EStretch::ScaleToFit)[BuildPreview()]]
+                        SNew(SOverlay)
+                        +SOverlay::Slot()
+                        [
+                            SNew(SBorder).BorderImage(&PreviewWell).Padding(4)
+                            .ToolTipText(Text([this]{return FText::FromString(FString::Printf(TEXT("1920 × 1080 · %.0f FPS"),FPS));}))
+                            [SNew(SScaleBox).Stretch(EStretch::ScaleToFit)[Preview]]
+                        ]
+                        // The inspector covers the left edge without changing preview geometry.
+                        +SOverlay::Slot().HAlign(HAlign_Left)
+                        [
+                            SNew(SBox).WidthOverride(382).Clipping(EWidgetClipping::ClipToBounds)
+                            .Visibility_Lambda([this]{return bInspector?EVisibility::Visible:EVisibility::Collapsed;})
+                            [
+                                SNew(SBorder).BorderImage(&Card).Padding(10)
+                                [
+                                    SNew(SVerticalBox)
+                                    +SVerticalBox::Slot().AutoHeight().Padding(0,0,0,12)[TabsRow]
+                                    +SVerticalBox::Slot()[Inspector]
+                                ]
+                            ]
+                        ]
+                        // These bottom-aligned layers cover the preview without reserving a row.
+                        +SOverlay::Slot().VAlign(VAlign_Bottom).Padding(8,0,8,8)
+                        [BuildLiveDock()]
+                        +SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Bottom).Padding(0,0,8,8)
+                        [BuildLiveDockHandle()]
                     ]
                     +SVerticalBox::Slot().AutoHeight().Padding(0,6,0,0)
                     [SNew(SScrollBox).Orientation(Orient_Horizontal)+SScrollBox::Slot()[Faces]]
@@ -1201,7 +1222,7 @@ TSharedRef<SWidget> AStudioMode::BuildUI()
             ]
             +SVerticalBox::Slot().AutoHeight()
             [
-                SNew(SBorder).BorderImage(&Chrome).Padding(FMargin(15,8))
+                SNew(SBorder).BorderImage(&Chrome).Padding(FMargin(15,6))
                 [
                     SNew(SHorizontalBox)
                     +SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0,0,11,0)[TrackLabel(true)]
@@ -1217,9 +1238,8 @@ TSharedRef<SWidget> AStudioMode::BuildUI()
                     ]
                     +SHorizontalBox::Slot().AutoWidth().Padding(0,0,6,0)
                     [Button(T(TEXT("校准")),[this]{Calibrate();})]
-                    +SHorizontalBox::Slot().AutoWidth()
-                    [Button(Text([this]{return T(Output.IsValid()?TEXT("关闭 OBS 输出"):TEXT("开启 OBS 输出"));}),
-                            [this]{ToggleOutput();},true)]
+                    +SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0,0,6,0)
+                    [Label(Text([this]{return StreamStatusText();}),10,FSlateColor(Mint))]
                 ]
             ]
         ]

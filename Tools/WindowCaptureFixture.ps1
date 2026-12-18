@@ -58,6 +58,18 @@ foreach ($form in $primary,$secondary) {
 $primary.Location=[Drawing.Point]::new(10,40)
 $secondary.Location=[Drawing.Point]::new(600,80)
 $primary.Show()
+$extra = foreach ($suffix in 'C','D','E') {
+    $form=[CaptureFixtureForm]::new()
+    $form.Text="VLC-Capture-$Token-$suffix"
+    $form.FormBorderStyle=[Windows.Forms.FormBorderStyle]::None
+    $form.StartPosition=[Windows.Forms.FormStartPosition]::Manual
+    $form.ClientSize=[Drawing.Size]::new(320,240)
+    $form.Location=[Drawing.Point]::new(80+120*([int][char]$suffix-[int][char]'C'),380)
+    $form.BackColor=[Drawing.Color]::Magenta
+    $form.Show()
+    $form
+}
 [Windows.Forms.Application]::Run($secondary)
 $primary.Dispose()
 $secondary.Dispose()
+foreach ($form in $extra) { $form.Dispose() }

@@ -15,6 +15,7 @@ if (!(Test-Path Plugins/VRM4U)) {
 Fetch Tracker/face_landmarker.task https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task 64184E229B263107BC2B804C6625DB1341FF2BB731874B0BCC2FE6544E0BC9FF
 Fetch Tracker/pose_landmarker_lite.task https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task 59929E1D1EE95287735DDD833B19CF4AC46D29BC7AFDDBBF6753C459690D574A
 & "$PSScriptRoot\SetupWebP.ps1"
+& "$PSScriptRoot\SetupFFmpeg.ps1"
 if (!(Test-Path Tracker/.venv/Scripts/python.exe)) {
     py -3.12 -m venv Tracker/.venv
     if ($LASTEXITCODE) { throw 'Requires CPython 3.12 x64' }

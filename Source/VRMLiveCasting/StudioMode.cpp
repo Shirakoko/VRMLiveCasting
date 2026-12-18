@@ -1,5 +1,6 @@
 #include "StudioMode.h"
 #include "StudioWindowCapture.h"
+#include "StudioLive.h"
 #include "LiveAnim.h"
 #include "LoaderBPFunctionLibrary.h"
 #include "VrmAssetListObject.h"
@@ -32,13 +33,16 @@ void AStudioMode::BeginPlay()
 {
     Super::BeginPlay();
     Testing=FParse::Param(FCommandLine::Get(),TEXT("StudioTest"));
+    bStreamTest=FParse::Param(FCommandLine::Get(),TEXT("StudioTestStream"));
+    Live=MakeShared<FStudioLive>(Testing||bStreamTest);
     if(Testing)
     {
         FParse::Value(FCommandLine::Get(),TEXT("StudioWindowToken="),TestWindowToken);
+        bTestDisplayCapture=FParse::Param(FCommandLine::Get(),TEXT("StudioTestDisplayCapture"));
         FParse::Value(FCommandLine::Get(),TEXT("StudioStressSeconds="),TestStressSeconds);
         TestStressSeconds=TestWindowToken.IsEmpty()?0:FMath::Clamp(TestStressSeconds,0,1800);
     }
-    if(!Testing) Opt.Settings(false);
+    if(!Testing&&!bStreamTest) Opt.Settings(false);
     UWorld* World=GetWorld();
     auto* Player=World->GetFirstPlayerController();
     Player->SetShowMouseCursor(true);
@@ -103,7 +107,7 @@ void AStudioMode::BeginPlay()
     View->AddViewportWidgetContent((Panel=BuildUI()).ToSharedRef());
     FString Path;
     FParse::Value(FCommandLine::Get(),TEXT("Avatar="),Path);
-    if(!Testing) RestoreWorkspace(Path);
+    if(!Testing&&!bStreamTest) RestoreWorkspace(Path);
     else if(!Path.IsEmpty()) LoadAvatar(Path);
     if(Testing)
     {
@@ -112,6 +116,7 @@ void AStudioMode::BeginPlay()
         Tracker.Start(Source,0);
         ToggleOutput();
     }
+    if(bStreamTest) Tracker.Start(TEXT("demo"),0);
 }
 
 bool AStudioMode::LoadAvatar(const FString& Path)
@@ -316,8 +321,10 @@ void AStudioMode::Tick(float Dt)
     KeyLight->SetIntensity(Look.Light);
     KeyLight->SetLightColor(Look.LightColor);
     ApplyBackdrop();
-    if(!Busy()&&WorkingSaveAt>0&&FPlatformTime::Seconds()>=WorkingSaveAt) SaveWorkspace();
+    if(Live) Live->Tick(Screen);
+    if(!bStreamTest&&!Busy()&&WorkingSaveAt>0&&FPlatformTime::Seconds()>=WorkingSaveAt) SaveWorkspace();
     if(Testing) Diagnostics(Dt);
+    if(bStreamTest) TestStreamOutput();
 }
 
 void AStudioMode::Diagnostics(float Dt)
@@ -381,7 +388,10 @@ void AStudioMode::EndPlay(const EEndPlayReason::Type Reason)
     Tracker.Stop();
     bClosing=true;
     WindowCapture.Reset();
-    if(!Testing) SaveWorkspace();
+    if(!Testing&&!bStreamTest) SaveWorkspace();
+    if(auto Window=LiveDialog.Pin()) Window->RequestDestroyWindow();
+    if(Live) Live->Stop();
+    Live.Reset();
     if(auto Window=Output.Pin()) Window->RequestDestroyWindow();
     if(auto Window=WindowPicker.Pin()) Window->RequestDestroyWindow();
     if(Panel&&GetWorld()->GetGameViewport()) GetWorld()->GetGameViewport()->RemoveViewportWidgetContent(Panel.ToSharedRef());

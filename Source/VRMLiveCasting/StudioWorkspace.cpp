@@ -115,10 +115,10 @@ FStudioLayer* AStudioMode::FindLayer(FGuid Id)
 FString AStudioMode::LayerStatus(const FStudioLayer& L) const
 {
     if(!L.bVisible) return TEXT("已隐藏");
-    if(L.Type==EStudioLayerType::Window)
+    if(L.IsLiveCapture())
     {
         if(const auto* Status=WindowStatus.Find(L.Id)) return *Status;
-        return TEXT("未连接 · 请选择窗口");
+        return L.Type==EStudioLayerType::Display?TEXT("未连接 · 请选择屏幕"):TEXT("未连接 · 请选择窗口");
     }
     if(const auto* Error=PictureErrors.Find(L.Path.ToLower())) return *Error;
     return Pictures.Contains(L.Path.ToLower())?FString():FString(TEXT("加载图片中…"));
@@ -152,7 +152,8 @@ void AStudioMode::ApplyBackdrop()
             }
         }
         else if(L.bVisible&&WindowCapture)
-            Texture=WindowCapture->Frame(L.WindowSelection,L.bCursor,WindowStatus.FindOrAdd(L.Id),bCompositeDirty);
+            Texture=WindowCapture->Frame(L.WindowSelection,L.Type==EStudioLayerType::Display,L.bCursor,
+                WindowStatus.FindOrAdd(L.Id),bCompositeDirty);
         Sources.Add(Texture);
         if(Texture) NextSizes.Add(L.Id,FIntPoint(Texture->GetSizeX(),Texture->GetSizeY()));
     }
@@ -196,7 +197,7 @@ void AStudioMode::RequestPicture(const FString& Path,FGuid Replace)
     auto* L=FindLayer(Replace);
     if(!L)
     {
-        if(Look.Layers.Num()>=FStudioLibrary::MaxLayers){ BackgroundMessage=TEXT("最多添加 8 个图片和窗口图层"); return; }
+        if(Look.Layers.Num()>=FStudioLibrary::MaxLayers){ BackgroundMessage=TEXT("最多添加 8 个图层"); return; }
         L=&Look.Layers.AddDefaulted_GetRef();
         L->Id=FGuid::NewGuid();
         L->Fit=EStudioFit::Fill;
@@ -454,14 +455,15 @@ void AStudioMode::ApplyPreset(int32 Index)
 void AStudioMode::ApplyLayout(int32 Index)
 {
     if(Busy()) return;
-    const auto SourceType=Index==0?EStudioLayerType::Picture:EStudioLayerType::Window;
     int32 Source=INDEX_NONE;
     for(int32 I=Look.Layers.Num()-1;I>=0;--I)
-        if(Look.Layers[I].Type==SourceType&&Look.Layers[I].bVisible&&!Look.Layers[I].bLocked)
-        { Source=I; break; }
+    {
+        const auto& L=Look.Layers[I];
+        if((Index==0?L.Type==EStudioLayerType::Picture:L.IsLiveCapture())&&L.bVisible&&!L.bLocked) { Source=I; break; }
+    }
     if(Source==INDEX_NONE)
     {
-        BackgroundMessage=Index==0?TEXT("请先添加并显示未锁定的图片"):TEXT("请先添加并显示未锁定的窗口");
+        BackgroundMessage=Index==0?TEXT("请先添加并显示未锁定的图片"):TEXT("请先添加并显示未锁定的窗口或屏幕");
         return;
     }
     auto& L=Look.Layers[Source];

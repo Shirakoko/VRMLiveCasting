@@ -3,6 +3,7 @@
 #include "GameFramework/GameModeBase.h"
 #include "Tracking.h"
 #include "StudioSettings.h"
+#include "Layout/SlateRect.h"
 #include "Styling/SlateBrush.h"
 #include "StudioMode.generated.h"
 
@@ -28,6 +29,13 @@ private:
     TSharedPtr<class SWidget> Panel;
     TWeakPtr<class SWindow> Output;
     TWeakPtr<class SWindow> WindowPicker;
+    TWeakPtr<class SWindow> LiveDialog;
+    TSharedPtr<class FStudioLive> Live;
+    TSharedPtr<class SScrollBox> AudioSourceRows,AudioMixRows;
+    FGuid SelectedAudio;
+    bool bLiveDock=false;
+    float LiveDockHeight=164;
+    FString LiveMessage;
     FStudioOptions Opt;
     FStudioLibrary Library;
     FStudioLook Look;
@@ -59,6 +67,19 @@ private:
     void ClearAvatar();
     void UpdateAvatar();
     void ToggleOutput();
+    TSharedRef<SWidget> BuildLiveDock();
+    TSharedRef<SWidget> BuildLiveDockHandle();
+    void RefreshAudioRows();
+    void OpenAudioSource(uint8 Kind,FGuid Edit={});
+    void OpenStreamSettings();
+    void ToggleStream();
+    FText StreamStatusText() const;
+    void TestStreamOutput();
+    bool bStreamTest=false,bStreamTestSawLive=false;
+    int32 StreamTestStage=0;
+    double StreamTestStart=0;
+    FGuid StreamAudioA,StreamAudioB;
+    bool bStreamTestMixed=false;
     TSharedRef<SWidget> BuildUI();
     TSharedRef<SWidget> BuildPreview();
     enum class EFile { Avatar, Video, Picture };
@@ -68,7 +89,7 @@ private:
     void ApplyBackdrop();
     void RequestPicture(const FString& Path,FGuid Replace={});
     void DecodePicture(const FString& Path);
-    void ChooseWindow(FGuid Replace={});
+    void ChooseCapture(bool bDisplay,FGuid Replace={});
     bool BindWindow(const struct FStudioWindowChoice& Choice,FGuid Replace={});
     FString LayerStatus(const FStudioLayer& Layer) const;
     FStudioLayer* FindLayer(FGuid Id);
@@ -101,8 +122,13 @@ private:
     void Diagnostics(float Dt);
     int32 TestStep=0;
     double TestAfter=0;
+    TWeakPtr<SWidget> TestLivePreview,TestLiveDrawer;
+    TWeakPtr<class SButton> TestOpenLiveDrawer,TestCloseLiveDrawer;
+    FSlateRect TestExpandedPreviewBounds,TestExpandedDrawerBounds;
     FString TestFolder, TestDetails;
     FString TestWindowToken;
+    bool bTestDisplayCapture=false;
+    FGuid TestDisplayLayer;
     UPTRINT TestNativeA=0,TestNativeB=0;
     FGuid TestLayerA,TestLayerB,TestWindowsScene;
     FIntPoint TestOldWindowSize;

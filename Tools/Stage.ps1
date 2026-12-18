@@ -23,6 +23,11 @@ Copy-Item Plugins/VRM4U/ThirdParty/rapidjson/license.txt "$notices/RapidJSON.txt
 Copy-Item Docs/VRM4U-LICENSE.txt $notices
 Copy-Item Tracker/libwebp-1.6.0-windows-x64/COPYING "$notices/libwebp-COPYING.txt"
 Copy-Item Tracker/libwebp-1.6.0-windows-x64/PATENTS "$notices/libwebp-PATENTS.txt"
+$ffmpeg='ThirdParty/FFmpeg/ffmpeg-n8.1.4-42-g989534991c-win64-lgpl-shared-8.1'
+Copy-Item -LiteralPath "$ffmpeg/LICENSE.txt" -Destination "$notices/FFmpeg-LICENSE.txt"
+foreach ($dll in 'avcodec-62.dll','avformat-62.dll','avutil-60.dll','swresample-6.dll','swscale-9.dll') {
+    if (!(Test-Path -LiteralPath "$dest/VRMLiveCasting/Binaries/Win64/$dll")) { throw "FFmpeg runtime not staged: $dll" }
+}
 $pythonRoot = Tracker\.venv\Scripts\python.exe -c 'import sys;print(sys.base_prefix)'
 Copy-Item "$pythonRoot/LICENSE.txt" "$notices/Python.txt"
 $packages=Resolve-Path Tracker/.venv/Lib/site-packages

@@ -133,15 +133,15 @@ bool FStudioLibrary::Read(const FString& Path)
     if(Next.Scenes.Num()>128) return false;
     const auto CheckLayers=[](const FStudioLook& Look){
         if(Look.Layers.Num()>MaxLayers) return false;
-        int32 Windows=0;
+        int32 LiveCaptures=0;
         TSet<FGuid> Ids, WindowSelections;
         for(const auto& Layer:Look.Layers)
         {
             if(!Layer.Id.IsValid()||Ids.Contains(Layer.Id)) return false;
             Ids.Add(Layer.Id);
-            if(Layer.Type==EStudioLayerType::Window)
+            if(Layer.IsLiveCapture())
             {
-                ++Windows;
+                ++LiveCaptures;
                 if(Layer.WindowSelection.IsValid())
                 {
                     if(WindowSelections.Contains(Layer.WindowSelection)) return false;
@@ -150,7 +150,7 @@ bool FStudioLibrary::Read(const FString& Path)
             }
             else if(Layer.Type!=EStudioLayerType::Picture||Layer.Path.IsEmpty()) return false;
         }
-        return Windows<=MaxWindows;
+        return LiveCaptures<=MaxLiveCaptures;
     };
     if(!CheckLayers(Next.Working)) return false;
     TSet<FGuid> Ids;

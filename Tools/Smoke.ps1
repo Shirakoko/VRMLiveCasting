@@ -1,19 +1,26 @@
 param([string]$Model = 'Ciesta.vrm',[string]$Video='',[ValidateRange(960,3840)][int]$Width=1440,
     [ValidateRange(540,2160)][int]$Height=900,[switch]$WindowCapture,[ValidateRange(0,30)][int]$StressMinutes=0,
-    [string]$Package='BuildOutput/Windows')
+    [string]$Package='BuildOutput/Windows',[switch]$DisplayCapture,[switch]$Isolate)
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path $PSScriptRoot)
 $avatar=(Resolve-Path -LiteralPath $Model).Path
 $reportDir=Join-Path $env:LOCALAPPDATA 'VRMLiveCasting\Saved'
 $started=Get-Date
 $cmdArgs=@('-unattended','-NoSound','-NoSplash','-RenderOffscreen','-windowed',"-ResX=$Width","-ResY=$Height",'-StudioTest',"-Avatar=$avatar")
+if ($Isolate) {
+    $userDir=Join-Path $PWD ("Saved/WorkspaceSmoke/"+[guid]::NewGuid().ToString('N'))
+    $reportDir=Join-Path $userDir 'Saved'
+    New-Item -Path $reportDir -ItemType Directory -Force | Out-Null
+    $cmdArgs+="-UserDir=$userDir"
+}
+if ($DisplayCapture) { $cmdArgs+='-StudioTestDisplayCapture' }
 if ($Video) {
     $clip=(Resolve-Path -LiteralPath $Video).Path
     $cmdArgs+="-TestVideo=$clip"
 }
 $fixture=$null
 try {
-    if ($WindowCapture -or $StressMinutes) {
+    if ($WindowCapture -or $DisplayCapture -or $StressMinutes) {
         $token=[guid]::NewGuid().ToString('N')
         $fixtureArgs=@('-NoProfile','-STA','-File',('"{0}"' -f (Join-Path $PSScriptRoot 'WindowCaptureFixture.ps1')),'-Token',$token)
         if ($StressMinutes) { $fixtureArgs+='-Large' }

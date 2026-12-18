@@ -5,6 +5,7 @@
 /BuildOutput/
 /Build/Windows/FileOpenOrder/
 /Plugins/VRM4U/
+/ThirdParty/FFmpeg/
 *.vrm
 !/Ciesta.vrm
 *.sln

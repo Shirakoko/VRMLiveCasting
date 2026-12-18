@@ -8,7 +8,7 @@ enum class EStudioBackground : uint8 { Solid, Picture };
 UENUM()
 enum class EStudioFit : uint8 { Fill, Fit, Stretch };
 UENUM()
-enum class EStudioLayerType : uint8 { Picture, Window };
+enum class EStudioLayerType : uint8 { Picture, Window, Display };
 
 USTRUCT()
 struct FStudioLayer
@@ -29,6 +29,7 @@ struct FStudioLayer
     UPROPERTY() FVector4 Crop=FVector4(0,0,0,0); // left, top, right, bottom
     UPROPERTY() float Opacity=1;
     UPROPERTY() EStudioFit Fit=EStudioFit::Fit;
+    bool IsLiveCapture() const { return Type==EStudioLayerType::Window||Type==EStudioLayerType::Display; }
     void Normalize();
     bool operator==(const FStudioLayer& Other) const = default;
 };
@@ -120,7 +121,7 @@ USTRUCT()
 struct FStudioLibrary
 {
     GENERATED_BODY()
-    static constexpr int32 MaxLayers=8,MaxWindows=2;
+    static constexpr int32 MaxLayers=8,MaxLiveCaptures=5;
     UPROPERTY() int32 Version=2;
     UPROPERTY() TArray<FStudioScene> Scenes;
     UPROPERTY() FGuid Selected;
